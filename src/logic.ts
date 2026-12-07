@@ -1,0 +1,175 @@
+// Lógica pura (sin Cloudflare) para poder probarla: lectura del export WFM,
+// zonas, fechas en hora Chile y reparto de órdenes entre despachos.
+
+export type Celda = string | number | boolean | null | undefined;
+
+export interface Actividad {
+  id_ofsc: string; id_externo: string; tipo_actividad: string; fecha_agenda: string;
+  rut: string; trabajo: string; estado_wfm: string; tipo_vivienda: string; cliente: string;
+  direccion: string; bloque: string; plan: string; zona_trabajo: string; comuna: string;
+  propietario_red: string; telefono: string; correo: string; recurso: string; tecnico: string;
+  zona: 'RM' | 'NORTE';
+}
+
+export interface Lectura { filas: number; descartadas: number; actividades: Actividad[] }
+
+const COMUNAS_NORTE = new Set([
+  'ARICA', 'IQUIQUE', 'ALTO HOSPICIO', 'POZO ALMONTE', 'TOCOPILLA', 'CALAMA', 'ANTOFAGASTA',
+  'MEJILLONES', 'TALTAL', 'MARIA ELENA', 'SAN PEDRO DE ATACAMA', 'COPIAPO', 'CALDERA',
+  'CHANARAL', 'DIEGO DE ALMAGRO', 'TIERRA AMARILLA', 'VALLENAR', 'HUASCO', 'FREIRINA',
+]);
+
+/** Quita tildes y espacios dobles, mayúsculas. */
+export const norm = (s: string): string =>
+  s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim().toUpperCase();
+
+/** Fecha WFM (dd/mm/aa, dd/mm/aaaa, serial Excel o ISO) → YYYY-MM-DD. */
+export function aFecha(v: Celda): string {
+  if (typeof v === 'number' && v > 20000) {
+    const d = new Date(Math.round((v - 25569) * 86400 * 1000));
+    return d.toISOString().substring(0, 10);
+  }
+  const s = String(v ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.substring(0, 10);
+  const p = s.split(/[\/\-.]/);
+  if (p.length === 3) {
+    const yy = p[2].length === 2 ? '20' + p[2] : p[2].substring(0, 4);
+    return `${yy}-${p[1].padStart(2, '0')}-${p[0].padStart(2, '0')}`;
+  }
+  return '';
+}
+
+export function zonaDe(recurso: string, comuna: string): 'RM' | 'NORTE' {
+  const r = recurso.toUpperCase();
+  if (r.startsWith('BIO_ZRM') || r.includes('_RM')) return 'RM';
+  if (r.startsWith('BIO_ZN') || r.includes('NORTE')) return 'NORTE';
+  return COMUNAS_NORTE.has(norm(comuna)) ? 'NORTE' : 'RM';
+}
+
+/**
+ * Lee una hoja exportada desde WFM (primera fila = encabezados).
+ * Mismas reglas que el Office Script LeerCargaWFM: descarta almuerzos, filas sin ID,
+ * IDs negativos, sin comuna y actividades que no estén "pendiente".
+ */
+export function leerExport(valores: Celda[][]): Lectura {
+  if (valores.length < 2) return { filas: 0, descartadas: 0, actividades: [] };
+  const cab = valores[0].map(c => norm(String(c ?? '')));
+  // primera columna con ese nombre (WFM repite algunas)
+  const col = (...nombres: string[]) => {
+    for (const n of nombres) { const i = cab.indexOf(norm(n)); if (i >= 0) return i; }
+    return -1;
+  };
+  const C = {
+    id: col('ID OFSC'), ext: col('ID externo'), tipo: col('Tipo de actividad'),
+    fec: col('Fecha Agendamiento', 'Fecha'), rut: col('Rut Cliente'), trab: col('Trabajo Solicitado'),
+    est: col('Estado de actividad', 'Estado en WFM'), viv: col('Tipo de Vivienda'), nom: col('Nombre Cliente'),
+    dir: col('Dirección'), blq: col('Bloque horario'), prod: col('Producto/Plan contratado'),
+    zt: col('Zona de trabajo'), com: col('Comuna'), red: col('Propietario de Red'),
+    tm: col('Teléfono móvil'), tf: col('Teléfono fijo'),
+    tc: col('Teléfono de Contacto (ej.: 56912345678)'), mail: col('Correo electrónico'),
+    rec: col('Recurso', 'Tecnico asignado'),
+  };
+  const g = (f: Celda[], i: number) => (i >= 0 && f[i] != null ? String(f[i]).trim() : '');
+  const actividades: Actividad[] = [];
+  const vistos = new Set<string>();
+  let descartadas = 0, filas = 0;
+  for (let r = 1; r < valores.length; r++) {
+    const f = valores[r] ?? [];
+    const id = g(f, C.id).replace(/\.0$/, '');
+    if (id === '') continue;
+    filas++;
+    const tipo = g(f, C.tipo), bloque = g(f, C.blq), comuna = g(f, C.com);
+    const estado = g(f, C.est).toLowerCase();
+    if (id.startsWith('-') || tipo === 'Almuerzo' || bloque === 'Almuerzo' || comuna === '' ||
+        (estado !== '' && estado !== 'pendiente') || vistos.has(id)) {
+      descartadas++;
+      continue;
+    }
+    vistos.add(id);
+    const recurso = g(f, C.rec);
+    actividades.push({
+      id_ofsc: id, id_externo: g(f, C.ext).replace(/\.0$/, ''), tipo_actividad: tipo,
+      fecha_agenda: aFecha(C.fec >= 0 ? f[C.fec] : ''), rut: g(f, C.rut), trabajo: g(f, C.trab),
+      estado_wfm: (estado || 'pendiente').toUpperCase(), tipo_vivienda: g(f, C.viv), cliente: g(f, C.nom),
+      direccion: g(f, C.dir), bloque, plan: g(f, C.prod), zona_trabajo: g(f, C.zt), comuna: norm(comuna),
+      propietario_red: g(f, C.red), telefono: g(f, C.tm) || g(f, C.tf) || g(f, C.tc),
+      correo: g(f, C.mail), recurso,
+      tecnico: recurso.toUpperCase().startsWith('BIO_') ? '' : recurso,
+      zona: zonaDe(recurso, comuna),
+    });
+  }
+  return { filas, descartadas, actividades };
+}
+
+/** Fecha y hora actual en Chile continental. */
+export function ahoraChile(d = new Date()): { fecha: string; hora: string; minutos: number } {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Santiago', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(d).map(x => [x.type, x.value]));
+  const hora = `${p.hour}:${p.minute}`;
+  return { fecha: `${p.year}-${p.month}-${p.day}`, hora, minutos: +p.hour * 60 + +p.minute };
+}
+
+export function sumarDias(fecha: string, n: number): string {
+  const d = new Date(fecha + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().substring(0, 10);
+}
+
+/** ¿Toca descarga automática? Cada 2 h de 08:00 a 18:00 hora Chile. */
+export function tocaDescarga(d = new Date(), horas = [8, 10, 12, 14, 16, 18]): boolean {
+  const { minutos } = ahoraChile(d);
+  return horas.includes(Math.floor(minutos / 60)) && minutos % 60 < 30;
+}
+
+// ---------- Reparto ----------
+
+export interface Despacho { nombre: string; zona: string; grupo: string; activo: number }
+export interface OrdenReparto { id_ofsc: string; zona: string; comuna: string; despacho: string | null; retirada: number }
+export interface ConfigTurno { turno: string; hora_inicio: string; hora_fin: string }
+
+const aMin = (h: string) => { const [a, b] = h.split(':').map(Number); return a * 60 + (b || 0); };
+const NO_TRABAJA = new Set(['LIBRE', 'VAC', 'DSO', 'LICENCIA', 'PERMISO']);
+
+/**
+ * Asigna las órdenes sin despacho. Cada orden va al despacho de su grupo que está en turno
+ * ahora y tiene menos órdenes (balance equitativo por cantidad). Si nadie de su grupo está en
+ * turno a esta hora, se usa quien tenga turno hoy; si el grupo no tiene horarios cargados, todos
+ * los activos del grupo. Devuelve id_ofsc → despacho para las órdenes asignadas.
+ */
+export function repartir(
+  ordenes: OrdenReparto[], despachos: Despacho[], turnosHoy: Record<string, string>,
+  config: ConfigTurno[], grupoComuna: Record<string, string>, minutosAhora: number,
+): Map<string, string> {
+  const cfg = new Map(config.map(c => [c.turno, c]));
+  const activos = despachos.filter(d => d.activo);
+  const carga = new Map<string, number>(activos.map(d => [d.nombre, 0]));
+  for (const o of ordenes) if (o.despacho && carga.has(o.despacho)) carga.set(o.despacho, carga.get(o.despacho)! + 1);
+
+  const enTurnoAhora = (d: Despacho) => {
+    const t = turnosHoy[d.nombre]; const c = t && cfg.get(t);
+    return !!c && minutosAhora >= aMin(c.hora_inicio) && minutosAhora < aMin(c.hora_fin);
+  };
+  const trabajaHoy = (d: Despacho) => { const t = turnosHoy[d.nombre]; return !!t && !NO_TRABAJA.has(t); };
+  const candidatos = (grupo: string) => {
+    const g = activos.filter(d => d.grupo === grupo);
+    const ahora = g.filter(enTurnoAhora); if (ahora.length) return ahora;
+    const hoy = g.filter(trabajaHoy); if (hoy.length) return hoy;
+    return g.some(d => turnosHoy[d.nombre]) ? [] : g;
+  };
+  const prioridad = (d: Despacho) => (turnosHoy[d.nombre] === 'APERTURA' ? 0 : turnosHoy[d.nombre] === 'COMPLETO' ? 1 : 2);
+
+  const res = new Map<string, string>();
+  for (const o of ordenes) {
+    if (o.despacho || o.retirada) continue;
+    const grupo = o.zona === 'NORTE' ? (grupoComuna[o.comuna] ?? 'NORTE-RESTO') : 'RM';
+    const c = candidatos(grupo);
+    if (!c.length) continue;
+    c.sort((a, b) => carga.get(a.nombre)! - carga.get(b.nombre)! || prioridad(a) - prioridad(b) || a.nombre.localeCompare(b.nombre));
+    const elegido = c[0].nombre;
+    carga.set(elegido, carga.get(elegido)! + 1);
+    res.set(o.id_ofsc, elegido);
+  }
+  return res;
+}

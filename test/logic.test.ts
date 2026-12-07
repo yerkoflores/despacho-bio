@@ -1,0 +1,99 @@
+import { describe, it, expect } from 'vitest';
+import { leerExport, aFecha, zonaDe, repartir, tocaDescarga, ahoraChile, sumarDias } from '../src/logic';
+
+const CAB = ['ID OFSC', 'ID externo', 'Tipo de actividad', 'Fecha Agendamiento', 'Bloque horario', 'Rut Cliente',
+  'Estado de actividad', 'Zona de trabajo', 'Comuna', 'Nombre Cliente', 'Recurso', 'Tipo de actividad'];
+
+describe('leerExport', () => {
+  it('aplica las reglas de descarte del script LeerCargaWFM', () => {
+    const r = leerExport([
+      CAB,
+      ['-85725', '', 'Almuerzo', '23/10/26', 'Almuerzo', '', 'pendiente', '', '', '', 'Tecnico X', 'dup'],
+      ['8931800', '97600715', 'Retiro-Hogar-Fibra', '23/10/26', 'AM (09:00-14:00)', '7901687-K', 'pendiente', 'IQUIQUE', 'Iquique', 'IVAN R', 'BIO_ZN_B2C_IQUIQUE', 'dup'],
+      ['8931801', '1', 'Instalación-Hogar-Fibra', 46333, 'PM (14:00-20:00)', '1-9', 'completada', 'MAIPU', 'MAIPU', 'A', 'BIO_ZRM_B2C_RM', ''],
+      ['8931802', '2', 'Instalación-Hogar-Fibra', '24/10/2026', 'PM (14:00-20:00)', '1-9', 'pendiente', 'PEÑALOLÉN', 'Peñalolén', 'B', 'Juan Pérez', ''],
+      ['8931802', '2', 'Instalación-Hogar-Fibra', '24/10/2026', 'PM (14:00-20:00)', '1-9', 'pendiente', 'X', 'X', 'B', 'Juan Pérez', ''],
+      ['8931803', '3', 'Instalación-Hogar-Fibra', '24/10/2026', 'PM', '1-9', 'pendiente', '', '', 'C', 'BIO_ZRM_B2C_RM', ''],
+    ]);
+    expect(r.filas).toBe(6);
+    expect(r.descartadas).toBe(4);
+    expect(r.actividades.map(a => a.id_ofsc)).toEqual(['8931800', '8931802']);
+    const [a, b] = r.actividades;
+    expect(a).toMatchObject({ fecha_agenda: '2026-10-23', zona: 'NORTE', tecnico: '', comuna: 'IQUIQUE', tipo_actividad: 'Retiro-Hogar-Fibra' });
+    expect(b).toMatchObject({ fecha_agenda: '2026-10-24', zona: 'RM', tecnico: 'Juan Pérez', comuna: 'PENALOLEN' });
+  });
+
+  it('lee el formato CARGA (Tecnico asignado / Estado en WFM)', () => {
+    const r = leerExport([
+      ['Tecnico asignado', 'ID OFSC', 'Fecha Agendamiento', 'Estado en WFM', 'Comuna'],
+      ['BIO_ZRM_B2C_RM', '9329838', '2026-11-04', 'PENDIENTE', 'CERRILLOS'],
+    ]);
+    expect(r.actividades[0]).toMatchObject({ id_ofsc: '9329838', zona: 'RM', recurso: 'BIO_ZRM_B2C_RM' });
+  });
+});
+
+describe('fechas y zonas', () => {
+  it('convierte formatos de fecha', () => {
+    expect(aFecha('04/11/26')).toBe('2026-11-04');
+    expect(aFecha(46330)).toBe('2026-11-04');
+    expect(sumarDias('2026-12-31', 1)).toBe('2027-01-01');
+  });
+  it('deduce la zona por recurso o comuna', () => {
+    expect(zonaDe('Tecnico X', 'Calama')).toBe('NORTE');
+    expect(zonaDe('Tecnico X', 'Maipú')).toBe('RM');
+  });
+  it('programa la descarga cada 2 h de 8 a 18 hora Chile (verano UTC-3)', () => {
+    expect(ahoraChile(new Date('2026-12-07T11:05:00Z')).hora).toBe('08:05');
+    expect(tocaDescarga(new Date('2026-12-07T11:05:00Z'))).toBe(true);   // 08:05
+    expect(tocaDescarga(new Date('2026-12-07T12:05:00Z'))).toBe(false);  // 09:05
+    expect(tocaDescarga(new Date('2026-12-07T21:10:00Z'))).toBe(true);   // 18:10
+    expect(tocaDescarga(new Date('2026-12-07T23:05:00Z'))).toBe(false);  // 20:05
+    expect(tocaDescarga(new Date('2026-07-07T12:05:00Z'))).toBe(true);   // invierno 08:05
+  });
+});
+
+describe('repartir', () => {
+  const despachos = [
+    { nombre: 'KATHERINE', zona: 'RM', grupo: 'RM', activo: 1 },
+    { nombre: 'CARLA', zona: 'RM', grupo: 'RM', activo: 1 },
+    { nombre: 'CESAR', zona: 'NORTE', grupo: 'NORTE-IQQ-ARI', activo: 1 },
+    { nombre: 'JOEL', zona: 'NORTE', grupo: 'NORTE-RESTO', activo: 1 },
+    { nombre: 'VANESSA', zona: 'NORTE', grupo: 'NORTE-RESTO', activo: 1 },
+  ];
+  const config = [
+    { turno: 'APERTURA', hora_inicio: '08:00', hora_fin: '17:00' },
+    { turno: 'CIERRE', hora_inicio: '11:00', hora_fin: '20:00' },
+  ];
+  const turnos = { KATHERINE: 'APERTURA', CARLA: 'CIERRE', CESAR: 'APERTURA', JOEL: 'APERTURA', VANESSA: 'CIERRE' };
+  const grupos = { IQUIQUE: 'NORTE-IQQ-ARI' };
+  const ord = (id: string, zona: string, comuna: string, despacho: string | null = null) => ({ id_ofsc: id, zona, comuna, despacho, retirada: 0 });
+
+  it('antes de las 11 solo reparte a apertura', () => {
+    const r = repartir([ord('1', 'RM', 'MAIPU'), ord('2', 'RM', 'MAIPU')], despachos, turnos, config, grupos, 9 * 60);
+    expect([...r.values()]).toEqual(['KATHERINE', 'KATHERINE']);
+  });
+
+  it('desde las 11 equilibra con el cierre', () => {
+    const ordenes = [ord('1', 'RM', 'MAIPU', 'KATHERINE'), ord('2', 'RM', 'MAIPU', 'KATHERINE'), ord('3', 'RM', 'MAIPU'), ord('4', 'RM', 'MAIPU'), ord('5', 'RM', 'MAIPU')];
+    const r = repartir(ordenes, despachos, turnos, config, grupos, 12 * 60);
+    expect(r.get('3')).toBe('CARLA');
+    expect(r.get('4')).toBe('CARLA');
+    expect(r.get('5')).toBe('KATHERINE');
+  });
+
+  it('respeta las reglas de zona del Norte', () => {
+    const r = repartir([ord('1', 'NORTE', 'IQUIQUE'), ord('2', 'NORTE', 'CALAMA'), ord('3', 'NORTE', 'COPIAPO')], despachos, turnos, config, grupos, 12 * 60);
+    expect(r.get('1')).toBe('CESAR');
+    expect(new Set([r.get('2'), r.get('3')])).toEqual(new Set(['JOEL', 'VANESSA']));
+  });
+
+  it('fuera de horario usa a quien tiene turno hoy y no asigna a quien está libre', () => {
+    const r = repartir([ord('1', 'RM', 'MAIPU')], despachos, { KATHERINE: 'LIBRE', CARLA: 'CIERRE' }, config, grupos, 21 * 60);
+    expect(r.get('1')).toBe('CARLA');
+  });
+
+  it('no toca retiradas ni ya asignadas', () => {
+    const r = repartir([{ ...ord('1', 'RM', 'MAIPU'), retirada: 1 }, ord('2', 'RM', 'MAIPU', 'CARLA')], despachos, turnos, config, grupos, 12 * 60);
+    expect(r.size).toBe(0);
+  });
+});

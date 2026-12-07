@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "despacho-bio",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": "./public", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*"] },
+  "d1_databases": [{ "binding": "DB", "database_name": "despacho-bio", "database_id": "REEMPLAZAR_AL_CREAR", "migrations_dir": "migrations" }],
+  "browser": { "binding": "BROWSER" },
+  "triggers": { "crons": ["5 * * * *"] },
+  "observability": { "enabled": true },
+  "vars": {
+    "WFM_URL": "https://ericssonchile.fs.ocs.oraclecloud.com/",
+    "WFM_GRUPOS": "BIO_ZONA_RM_B2C,BIO_ZONA_NORTE_B2C"
+  }
+}

@@ -1,0 +1,258 @@
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const MOTIVOS = ['Cliente rechaza', 'Cliente cancela', 'Dirección errada', 'Duplicada', 'Sin factibilidad', 'Cliente reagenda', 'Otro'];
+const TURNOS = ['APERTURA', 'CIERRE', 'COMPLETO', 'LIBRE', 'VAC', 'DSO'];
+const NIVEL = { DESPACHADOR: 1, SUPERVISOR: 2, ADMIN: 3 };
+const S = { me: null, ord: [], desp: [], vista: '', f: 'TODOS', q: '', fd: '', z: '' };
+
+async function api(path, opt = {}) {
+  const r = await fetch('/api' + path, { ...opt, headers: { 'Content-Type': 'application/json', ...(opt.headers || {}) }, body: opt.body && typeof opt.body !== 'string' ? JSON.stringify(opt.body) : opt.body });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `Error ${r.status}`);
+  return j;
+}
+function toast(t) { const el = $('toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), 2800); }
+const fail = e => toast('⚠ ' + e.message);
+const hCL = ts => ts ? new Date(ts.replace(' ', 'T') + 'Z').toLocaleString('es-CL', { timeZone: 'America/Santiago', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+const fmtF = f => f ? f.split('-').reverse().join('-') : '';
+const tag = e => `<span class="tag ${e === 'CONFIRMADA' ? 'CONFIRMADA' : e === 'SIN CONTACTO' ? 'SIN' : ''}">${esc(e)}</span>`;
+const nivel = () => NIVEL[S.me.rol];
+
+const VISTAS = [
+  ['bandeja', 'Bandeja', 1], ['supervision', 'Supervisión', 2], ['cargas', 'Cargas WFM', 2],
+  ['horarios', 'Horarios', 2], ['admin', 'Administración', 3],
+];
+
+async function cargarOrdenes() {
+  S.ord = await api('/ordenes?fecha=' + $('fecha').value);
+  if (nivel() >= 2 && !S.desp.length) S.desp = await api('/m/despachos');
+}
+async function sync() {
+  try {
+    const c = (await api('/cargas'))[0];
+    if (c) {
+      $('sync').textContent = c.estado === 'OK'
+        ? `Última carga ${c.origen === 'ROBOT' ? 'automática' : 'manual'}: ${hCL(c.fecha_hora)} · ${c.nuevas} nuevas, ${c.actualizadas} actualizadas`
+        : `Última descarga con error (${hCL(c.fecha_hora)}). Revisa Cargas WFM.`;
+      $('dot').style.background = c.estado === 'OK' ? '' : 'var(--red)';
+    } else $('sync').textContent = 'Aún no hay cargas.';
+  } catch { /* despachador sin acceso a cargas: ok */ }
+}
+
+function kpis(L) {
+  const k = f => L.filter(f).length, act = L.filter(o => !o.retirada), conf = k(o => o.estado_coord === 'CONFIRMADA' && !o.retirada);
+  return `<div class="kpis">
+  <div class="kpi"><b class="big">${L.length}</b><span>Órdenes</span></div>
+  <div class="kpi"><b class="big">${act.length ? Math.round(conf / act.length * 100) : 0}%</b><span>Confirmadas (${conf})</span></div>
+  <div class="kpi hl"><b class="big">${k(o => o.estado_coord === 'SIN CONTACTO' && !o.retirada)}</b><span>Sin contacto</span></div>
+  <div class="kpi"><b class="big">${k(o => o.estado_coord === 'PENDIENTE' && !o.retirada)}</b><span>Por llamar</span></div>
+  <div class="kpi"><b class="big">${k(o => o.retirada)}</b><span>Retiradas de bandeja</span></div>
+  <div class="kpi"><b class="big">${k(o => !o.despacho && !o.retirada)}</b><span>Sin despacho</span></div></div>`;
+}
+
+// ---------- Bandeja ----------
+function vBandeja() {
+  const sup = nivel() >= 2;
+  const L = S.ord.filter(o => (!S.fd || (S.fd === '-' ? !o.despacho : o.despacho === S.fd)) &&
+    (S.f === 'TODOS' || (S.f === 'RETIRADAS' ? o.retirada : o.estado_coord === S.f && !o.retirada)) &&
+    (!S.q || `${o.id_ofsc} ${o.comuna} ${o.cliente} ${o.direccion} ${o.telefono}`.toLowerCase().includes(S.q.toLowerCase())));
+  return `${kpis(S.ord)}
+  <div class="row"><h2>${sup ? 'Bandeja general' : 'Mi bandeja · ' + esc(S.me.despacho || '')}</h2>
+  ${sup ? `<select id="fd" aria-label="Despacho"><option value="">Todos los despachos</option><option value="-" ${S.fd === '-' ? 'selected' : ''}>Sin despacho</option>${S.desp.map(d => `<option ${d.nombre === S.fd ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select>` : ''}
+  <select id="f" aria-label="Estado">${['TODOS', ...S.me.estados, 'RETIRADAS'].map(e => `<option ${e === S.f ? 'selected' : ''}>${e}</option>`).join('')}</select>
+  <input id="q" placeholder="Buscar ID, comuna, cliente o teléfono" value="${esc(S.q)}" aria-label="Buscar" style="width:17em"></div>
+  <div class="panel scroll"><table class="stack"><thead><tr><th>ID OFSC</th><th>Comuna</th><th>Bloque</th><th>Cliente</th><th>Teléfono</th><th>Plan</th>${sup ? '<th>Despacho</th>' : ''}<th>Estado coordinación</th><th>Observaciones</th><th>Bandeja</th></tr></thead><tbody>
+  ${L.map(o => `<tr class="${o.en_wfm ? '' : 'wfm0'}" title="${o.en_wfm ? '' : 'Ya no aparece en WFM'}">
+   <td><a href="#" data-hist="${esc(o.id_ofsc)}">${esc(o.id_ofsc)}</a>${o.tipo_carga === 'MISMO DIA' ? ' <span class="tag">Mismo día</span>' : ''}${o.tecnico ? `<br><span class="note">${esc(o.tecnico)}</span>` : ''}</td>
+   <td>${esc(o.comuna)}${o.aislada ? ' <span class="ais" title="Comuna aislada">⚠</span>' : ''}</td>
+   <td style="white-space:nowrap">${esc((o.bloque || '').substring(0, 2))}</td>
+   <td class="cli">${esc(o.cliente)}<br><span class="note">${esc(o.direccion)}</span></td>
+   <td style="white-space:nowrap">${o.telefono ? `<a href="tel:+${esc(o.telefono)}">${esc(o.telefono)}</a>` : ''}</td>
+   <td>${esc(o.plan)}${o.trabajo === 'TRASLADO' ? ' <span class="tag">Traslado</span>' : ''}</td>
+   ${sup ? `<td><select data-id="${esc(o.id_ofsc)}" data-k="despacho" aria-label="Despacho"><option value="">Sin asignar</option>${S.desp.filter(d => d.zona === o.zona && d.activo).map(d => `<option ${d.nombre === o.despacho ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select></td>` : ''}
+   <td><select data-id="${esc(o.id_ofsc)}" data-k="estado_coord" aria-label="Estado">${S.me.estados.map(e => `<option ${e === o.estado_coord ? 'selected' : ''}>${e}</option>`).join('')}</select></td>
+   <td><input data-id="${esc(o.id_ofsc)}" data-k="observaciones" value="${esc(o.observaciones)}" placeholder="Nota de la llamada" aria-label="Observaciones"></td>
+   <td>${o.retirada ? `<span class="tag RET">Retirada · ${esc(o.motivo_retiro)}</span> <button class="btn alt" data-undo="${esc(o.id_ofsc)}">Deshacer</button>`
+     : o.tipo_carga === 'DIA SIGUIENTE' ? `<select data-ret="${esc(o.id_ofsc)}" aria-label="Retirar de bandeja"><option value="">Retirar…</option>${MOTIVOS.map(m => `<option>${m}</option>`).join('')}</select>` : ''}</td></tr>`).join('')
+   || `<tr><td colspan="10" class="note">${S.ord.length ? 'No hay órdenes con ese filtro.' : 'No hay órdenes para esta fecha.'}</td></tr>`}
+  </tbody></table></div>
+  <p class="note">Se guarda al cambiar cada campo. Las retiradas de bandeja (solo día siguiente) se suben al drive de validación Entel antes de las 19:00. Las filas atenuadas ya no aparecen en WFM.</p>`;
+}
+
+// ---------- Supervisión ----------
+const COLS = [['CONFIRMADA', 'var(--ok)'], ['SIN CONTACTO', 'var(--warn)'], ['PENDIENTE', '#7d8aa8'], ['OTROS', '#9b6bd1'], ['RETIRADA', 'var(--red)']];
+const bucket = o => o.retirada ? 'RETIRADA' : ['CONFIRMADA', 'SIN CONTACTO', 'PENDIENTE'].includes(o.estado_coord) ? o.estado_coord : 'OTROS';
+function vSupervision() {
+  const L = S.ord.filter(o => !S.z || o.zona === S.z);
+  const ds = S.desp.filter(d => (!S.z || d.zona === S.z) && (d.activo || L.some(o => o.despacho === d.nombre)));
+  const max = Math.max(1, ...ds.map(d => L.filter(o => o.despacho === d.nombre).length));
+  const sin = L.filter(o => !o.despacho && !o.retirada).length;
+  return `${kpis(L)}
+  <div class="row"><h2>Balance por despacho</h2>
+  <select id="z" aria-label="Zona"><option value="">Todas las zonas</option>${['RM', 'NORTE'].map(z => `<option ${z === S.z ? 'selected' : ''}>${z}</option>`).join('')}</select>
+  <button class="btn" id="dist">Repartir sin asignar${sin ? ` (${sin})` : ''}</button>
+  <button class="btn alt" id="xls">Descargar Excel CARGA</button>
+  <button class="btn alt" id="drive">Retiradas para drive (${L.filter(o => o.retirada).length})</button></div>
+  <div class="panel"><div class="bars">${ds.map(d => {
+    const m = L.filter(o => o.despacho === d.nombre), t = m.length;
+    return `<div class="bar"><span class="lbl">${esc(d.nombre)}<small>${esc(d.grupo)}${d.activo ? '' : ' · inactivo'}</small></span><span class="t" style="width:${Math.max(t / max * 100, 2)}%">${COLS.map(([k, c]) => { const v = m.filter(o => bucket(o) === k).length; return v ? `<i style="width:${v / t * 100}%;background:${c}" title="${k}: ${v}"></i>` : ''; }).join('')}</span><b class="big" style="font-size:24px;text-align:right">${t}</b></div>`;
+  }).join('') || '<p class="note">No hay despachos configurados.</p>'}</div>
+  <div class="leg">${COLS.map(([k, c]) => `<span><i style="background:${c}"></i>${k.toLowerCase()}</span>`).join('')}</div></div>
+  <p class="note">El reparto asigna cada orden sin despacho al despacho de su grupo en turno con menos órdenes. Para reasignar una orden puntual usa la columna Despacho en Bandeja.</p>`;
+}
+const COLS_XLS = [['Tecnico asignado', o => o.tecnico || o.recurso], ['ID OFSC', 'id_ofsc'], ['ID externo', 'id_externo'], ['Tipo de actividad', 'tipo_actividad'], ['Fecha Agendamiento', o => fmtF(o.fecha_agenda).replace(/-/g, '/')], ['Rut Cliente', 'rut'], ['Trabajo Solicitado', 'trabajo'], ['Estado en WFM', 'estado_wfm'], ['Tipo de Vivienda', 'tipo_vivienda'], ['Nombre Cliente', 'cliente'], ['Dirección', 'direccion'], ['Bloque horario', 'bloque'], ['Producto/Plan contratado', 'plan'], ['Zona de Trabajo', 'zona_trabajo'], ['Comuna', 'comuna'], ['Propietario de Red', 'propietario_red'], ['ESTADO COORDINACIÓN', o => o.retirada ? 'RETIRADA DE BANDEJA' : o.estado_coord], ['Observaciones', o => [o.observaciones, o.retirada ? 'Motivo retiro: ' + o.motivo_retiro : ''].filter(Boolean).join(' - ')], ['Despacho que realiza el agendamiento', 'despacho']];
+const fila = o => COLS_XLS.map(([, k]) => typeof k === 'function' ? k(o) : o[k] ?? '');
+function excel(nombre, hojas) {
+  const wb = XLSX.utils.book_new();
+  for (const [h, L] of hojas) XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([COLS_XLS.map(c => c[0]), ...L.map(fila)]), h);
+  XLSX.writeFile(wb, nombre);
+}
+
+// ---------- Cargas ----------
+async function vCargas() {
+  const c = await api('/cargas');
+  return `<div class="row"><h2>Cargas WFM</h2>${nivel() >= 3 ? '<button class="btn" id="robot">Descargar ahora desde WFM</button>' : ''}</div>
+  <div class="grid2"><div class="panel"><h2 style="margin:0 0 6px;font-size:24px">Carga manual</h2>
+  <p class="note" style="margin-top:0">Respaldo si el robot falla: sube los exports de WFM (xlsx o csv, uno o varios). Se crean las nuevas, se actualizan solo los campos de WFM y se reparten las nuevas automáticamente.</p>
+  <label class="drop" id="drop" for="file">Arrastra aquí los archivos o haz clic para elegirlos<input type="file" id="file" accept=".xlsx,.xls,.csv" multiple hidden></label></div>
+  <div class="panel"><h2 style="margin:0 0 6px;font-size:24px">Descarga automática</h2>
+  <p class="note" style="margin-top:0">El robot entra a WFM con el usuario dedicado de BIO y baja la agenda de <b>mañana</b> a las 08, 10, 12, 14, 16 y 18 h (hora Chile), todos los días, también en feriados. No requiere ningún PC encendido.</p></div></div>
+  <div class="panel scroll"><table><thead><tr><th>Fecha y hora</th><th>Origen</th><th>Agenda</th><th class="n">Leídas</th><th class="n">Nuevas</th><th class="n">Actualizadas</th><th class="n">Descartadas</th><th class="n">Repartidas</th><th>Estado</th></tr></thead><tbody>
+  ${c.map(x => `<tr><td style="white-space:nowrap">${esc(hCL(x.fecha_hora))}</td><td>${esc(x.origen)}</td><td>${esc(x.fecha_agenda || '')}</td><td class="n">${x.leidas ?? ''}</td><td class="n">${x.nuevas ?? ''}</td><td class="n">${x.actualizadas ?? ''}</td><td class="n">${x.descartadas ?? ''}</td><td class="n">${x.asignadas ?? ''}</td><td>${x.estado === 'OK' ? '<span class="tag CONFIRMADA">OK</span>' : `<span class="tag RET" title="${esc(x.detalle)}">${esc(x.estado)}</span>`}</td></tr>`).join('') || '<tr><td colspan="9" class="note">Sin cargas todavía.</td></tr>'}
+  </tbody></table></div>`;
+}
+async function subir(files) {
+  const archivos = [];
+  for (const f of files) {
+    const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: false, raw: f.name.toLowerCase().endsWith('.csv') });
+    for (const h of wb.SheetNames) {
+      const filas = XLSX.utils.sheet_to_json(wb.Sheets[h], { header: 1, raw: true, defval: '' });
+      if (filas.length > 1) archivos.push({ nombre: `${f.name}:${h}`, filas });
+    }
+  }
+  toast('Procesando carga…');
+  const r = await api('/cargas', { method: 'POST', body: { archivos } });
+  toast(`Carga lista: ${r.nuevas} nuevas, ${r.actualizadas} actualizadas, ${r.asignadas} repartidas`);
+  render();
+}
+
+// ---------- Horarios ----------
+async function vHorarios() {
+  const base = S.semana || S.me.hoy;
+  const d0 = new Date(base + 'T12:00:00Z'); d0.setUTCDate(d0.getUTCDate() - ((d0.getUTCDay() + 6) % 7));
+  const dias = [...Array(7)].map((_, i) => { const d = new Date(d0); d.setUTCDate(d.getUTCDate() + i); return d.toISOString().substring(0, 10); });
+  const [h, desp] = await Promise.all([api(`/horarios?desde=${dias[0]}&hasta=${dias[6]}`), S.desp.length ? S.desp : api('/m/despachos')]);
+  S.desp = desp;
+  const t = Object.fromEntries(h.map(x => [x.despacho + '|' + x.fecha, x.turno]));
+  const N = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+  return `<div class="row"><h2>Horarios de despacho</h2>
+  <button class="btn alt" data-sem="-7">← Semana anterior</button><button class="btn alt" data-sem="7">Semana siguiente →</button></div>
+  <div class="panel scroll hgrid"><table><thead><tr><th>Despacho</th>${dias.map((d, i) => `<th>${N[i]} ${fmtF(d).substring(0, 5)}</th>`).join('')}</tr></thead><tbody>
+  ${desp.filter(d => d.activo).map(d => `<tr><td>${esc(d.nombre)}<br><span class="note">${esc(d.grupo)}</span></td>${dias.map(f => `<td><select data-hd="${esc(d.nombre)}" data-hf="${f}" aria-label="Turno ${esc(d.nombre)} ${f}"><option value="">—</option>${TURNOS.map(x => `<option ${t[d.nombre + '|' + f] === x ? 'selected' : ''}>${x}</option>`).join('')}</select></td>`).join('')}</tr>`).join('')}
+  </tbody></table></div>
+  <p class="note">El reparto usa el turno de hoy y la hora actual: antes de las 11:00 solo recibe carga la apertura; cuando entra el cierre se equilibra entre todos. Quien está LIBRE, VAC o DSO no recibe carga.</p>`;
+}
+
+// ---------- Administración ----------
+const MAESTROS = {
+  usuarios: { t: 'Usuarios y roles', pk: 'email', cols: [['email', 'Correo'], ['nombre', 'Nombre'], ['rol', 'Rol', ['DESPACHADOR', 'SUPERVISOR', 'ADMIN']], ['despacho', 'Despacho (si es despachador)'], ['zona', 'Zona (supervisor)', ['', 'RM', 'NORTE']], ['activo', 'Activo', ['1', '0']]] },
+  despachos: { t: 'Despachos', pk: 'nombre', cols: [['nombre', 'Nombre'], ['zona', 'Zona', ['RM', 'NORTE']], ['grupo', 'Grupo'], ['supervisor', 'Supervisor'], ['activo', 'Activo', ['1', '0']]] },
+  reglas: { t: 'Reglas de zona (comuna → grupo)', pk: 'comuna', cols: [['comuna', 'Comuna'], ['grupo', 'Grupo'], ['aislada', 'Comuna aislada', ['0', '1']]] },
+  turnos: { t: 'Horas de cada turno', pk: 'turno', cols: [['turno', 'Turno'], ['hora_inicio', 'Inicio'], ['hora_fin', 'Fin']] },
+};
+const campo = (c, v, id) => c[2] ? `<select id="${id}">${c[2].map(o => `<option ${String(v ?? '') === o ? 'selected' : ''}>${o}</option>`).join('')}</select>` : `<input id="${id}" value="${esc(v)}">`;
+async function vAdmin() {
+  const m = S.maestro || 'usuarios', def = MAESTROS[m];
+  const rows = await api('/m/' + m);
+  return `<div class="row"><h2>Administración</h2>${Object.entries(MAESTROS).map(([k, v]) => `<button class="btn ${k === m ? '' : 'alt'}" data-mae="${k}">${v.t.split(' (')[0]}</button>`).join('')}<button class="btn alt" id="aud">Auditoría</button></div>
+  <div class="panel scroll"><h2 style="margin:0 0 8px;font-size:24px">${def.t}</h2><table class="stack"><thead><tr>${def.cols.map(c => `<th>${c[1]}</th>`).join('')}<th></th></tr></thead><tbody>
+  ${rows.map((r, i) => `<tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, r[c[0]], `m${i}_${j}`)}</td>`).join('')}<td style="white-space:nowrap"><button class="btn" data-save="${i}">Guardar</button> <button class="btn alt" data-del="${esc(r[def.pk])}">Borrar</button></td></tr>`).join('')}
+  <tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, '', `mN_${j}`)}</td>`).join('')}<td><button class="btn" data-save="N">Agregar</button></td></tr>
+  </tbody></table></div>
+  <p class="note">Grupos: RM, NORTE-IQQ-ARI, NORTE-RESTO. Las comunas del Norte sin regla van a NORTE-RESTO; las de RM se reparten entre todos los despachos RM en turno. El acceso es con la cuenta Microsoft de BIO y solo entra quien está activo aquí.</p>`;
+}
+
+// ---------- Render y eventos ----------
+async function render() {
+  const v = S.vista;
+  $('tabs').innerHTML = VISTAS.filter(x => nivel() >= x[2]).map(x => `<a href="#${x[0]}" class="${x[0] === v ? 'on' : ''}">${x[1]}</a>`).join('');
+  try {
+    if (v === 'bandeja' || v === 'supervision') await cargarOrdenes();
+    $('app').innerHTML = v === 'bandeja' ? vBandeja() : v === 'supervision' ? vSupervision() : v === 'cargas' ? await vCargas() : v === 'horarios' ? await vHorarios() : await vAdmin();
+  } catch (e) { $('app').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+}
+function ruta() {
+  const h = location.hash.slice(1);
+  S.vista = VISTAS.some(x => x[0] === h && nivel() >= x[2]) ? h : 'bandeja';
+  render();
+}
+async function patch(id, body) {
+  const o = await api('/ordenes/' + encodeURIComponent(id), { method: 'PATCH', body });
+  S.ord = S.ord.map(x => x.id_ofsc === id ? o : x);
+}
+
+document.addEventListener('change', async e => {
+  const t = e.target;
+  try {
+    if (t.id === 'fecha') return render();
+    if (t.id === 'f') { S.f = t.value; return render(); }
+    if (t.id === 'fd') { S.fd = t.value; return render(); }
+    if (t.id === 'z') { S.z = t.value; return render(); }
+    if (t.id === 'file') return await subir(t.files);
+    if (t.dataset.k) { await patch(t.dataset.id, { [t.dataset.k]: t.value }); toast('Guardado'); if (t.dataset.k !== 'observaciones') render(); return; }
+    if (t.dataset.ret && t.value) { await patch(t.dataset.ret, { retirada: true, motivo_retiro: t.value }); toast(`Orden ${t.dataset.ret} retirada de bandeja`); return render(); }
+    if (t.dataset.hd) { await api('/horarios', { method: 'PUT', body: [{ despacho: t.dataset.hd, fecha: t.dataset.hf, turno: t.value || 'LIBRE' }] }); toast('Turno guardado'); }
+  } catch (err) { fail(err); }
+});
+document.addEventListener('click', async e => {
+  const t = e.target.closest('button,a'); if (!t) return;
+  try {
+    if (t.id === 'recargar') { sync(); return render(); }
+    if (t.id === 'dist') { const r = await api('/distribuir', { method: 'POST', body: { fecha: $('fecha').value } }); toast(`${r.asignadas} órdenes repartidas`); return render(); }
+    if (t.id === 'xls') { const f = $('fecha').value; return excel(`CARGA ${fmtF(f).substring(0, 5).replace('-', '.')}.xlsx`, [['CARGA RM', S.ord.filter(o => o.zona === 'RM')], ['CARGA NORTE', S.ord.filter(o => o.zona === 'NORTE')]]); }
+    if (t.id === 'drive') { const L = S.ord.filter(o => o.retirada && (!S.z || o.zona === S.z)); if (!L.length) return toast('No hay retiradas'); return excel(`RETIRADAS ${fmtF($('fecha').value)}.xlsx`, [['RETIRADAS', L]]); }
+    if (t.id === 'robot') { t.disabled = true; toast('Descargando desde WFM… puede tardar 1 o 2 minutos'); const r = await api('/robot', { method: 'POST' }).finally(() => { t.disabled = false; }); toast(`Listo: ${r.nuevas} nuevas, ${r.actualizadas} actualizadas`); return render(); }
+    if (t.dataset.undo) { await patch(t.dataset.undo, { retirada: false }); return render(); }
+    if (t.dataset.sem) { e.preventDefault(); const d = new Date((S.semana || S.me.hoy) + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + +t.dataset.sem); S.semana = d.toISOString().substring(0, 10); return render(); }
+    if (t.dataset.mae) { S.maestro = t.dataset.mae; return render(); }
+    if (t.dataset.save) {
+      const m = S.maestro || 'usuarios', def = MAESTROS[m], i = t.dataset.save;
+      const row = Object.fromEntries(def.cols.map((c, j) => [c[0], $(`m${i}_${j}`).value.trim()]));
+      ['activo', 'aislada'].forEach(k => { if (k in row) row[k] = +row[k]; });
+      for (const k of ['comuna', 'nombre', 'despacho', 'grupo']) if (row[k] && !(m === 'usuarios' && k === 'nombre')) row[k] = row[k].toUpperCase();
+      if (row.email) row.email = row.email.toLowerCase();
+      await api('/m/' + m, { method: 'PUT', body: row }); toast('Guardado'); if (m === 'despachos') S.desp = []; return render();
+    }
+    if (t.dataset.del) { const m = S.maestro || 'usuarios'; await api(`/m/${m}/${encodeURIComponent(t.dataset.del)}`, { method: 'DELETE' }); toast('Borrado'); return render(); }
+    if (t.dataset.hist) {
+      e.preventDefault();
+      const h = await api(`/ordenes/${encodeURIComponent(t.dataset.hist)}/historial`);
+      $('dlgc').innerHTML = `<h2 style="margin:0 0 8px">Historial orden ${esc(t.dataset.hist)}</h2>` + (h.map(x => `<p style="margin:4px 0"><b>${esc(hCL(x.ts))}</b> · ${esc(x.usuario)}<br><span class="note">${esc(x.detalle)}</span></p>`).join('') || '<p class="note">Sin cambios registrados.</p>');
+      return $('dlg').showModal();
+    }
+    if (t.id === 'aud') {
+      const a = await api('/auditoria');
+      $('dlgc').innerHTML = '<h2 style="margin:0 0 8px">Auditoría (últimos 200)</h2>' + a.map(x => `<p style="margin:4px 0"><b>${esc(hCL(x.ts))}</b> · ${esc(x.usuario)} · ${esc(x.accion)} ${esc(x.id_ofsc || '')}<br><span class="note">${esc(x.detalle)}</span></p>`).join('');
+      return $('dlg').showModal();
+    }
+    if (t.id === 'dlgx') $('dlg').close();
+  } catch (err) { fail(err); }
+});
+let qt; document.addEventListener('input', e => {
+  if (e.target.id !== 'q') return;
+  S.q = e.target.value; clearTimeout(qt);
+  qt = setTimeout(() => { $('app').innerHTML = vBandeja(); const q = $('q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250);
+});
+document.addEventListener('dragover', e => { if (e.target.closest?.('#drop')) { e.preventDefault(); $('drop').classList.add('on'); } });
+document.addEventListener('drop', e => { if (e.target.closest?.('#drop')) { e.preventDefault(); $('drop').classList.remove('on'); subir(e.dataTransfer.files).catch(fail); } });
+window.addEventListener('hashchange', ruta);
+
+(async () => {
+  try { S.me = await api('/me'); }
+  catch (e) { $('app').innerHTML = `<div class="err">${esc(e.message)}</div>`; $('who').textContent = ''; return; }
+  $('who').textContent = `${S.me.nombre} · ${S.me.rol.toLowerCase()}`;
+  $('fecha').value = S.me.manana;
+  sync(); ruta();
+})();
+}
