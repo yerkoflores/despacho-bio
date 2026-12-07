@@ -19,3 +19,12 @@ jobs:
       - run: ./scripts/d1-id.sh
       - run: npx wrangler d1 migrations apply despacho-bio --remote
       - run: npx wrangler deploy
+      - name: Secretos del robot WFM (si están definidos en GitHub)
+        env:
+          WFM_USUARIO: ${{ secrets.WFM_USUARIO }}
+          WFM_CLAVE: ${{ secrets.WFM_CLAVE }}
+        run: |
+          if [ -n "$WFM_USUARIO" ]; then printf '%s' "$WFM_USUARIO" | npx wrangler secret put WFM_USUARIO; fi
+          if [ -n "$WFM_CLAVE" ]; then printf '%s' "$WFM_CLAVE" | npx wrangler secret put WFM_CLAVE; fi
+      - name: URL publicada
+        run: npx wrangler deployments list 2>/dev/null | tail -5 || true
