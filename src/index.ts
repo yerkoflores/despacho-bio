@@ -161,7 +161,11 @@ async function correrRobot(env: Env, quien: string) {
   try {
     const archivos = await descargarWFM(env, fecha);
     let leidas = 0, desc = 0; const acts = [];
-    for (const a of archivos) { const r = leerExport(a.filas); leidas += r.filas; desc += r.descartadas; acts.push(...r.actividades.filter(x => x.fecha_agenda === fecha)); }
+    for (const a of archivos) {
+      const r = leerExport(a.filas); leidas += r.filas; desc += r.descartadas;
+      const zona = /NORTE/i.test(a.nombre) ? 'NORTE' as const : 'RM' as const;  // la zona la define el grupo WFM del archivo
+      acts.push(...r.actividades.filter(x => x.fecha_agenda === fecha).map(x => ({ ...x, zona })));
+    }
     return await ingresarCarga(env, 'ROBOT', archivos.length, leidas, desc, acts, quien);
   } catch (e) {
     await registrarError(env, 'ROBOT', String((e as Error).stack || e));

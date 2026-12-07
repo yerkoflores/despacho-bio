@@ -1,8 +1,8 @@
 // Robot WFM: entra a Oracle Field Service con el usuario dedicado de BIO usando el navegador
 // en la nube de Cloudflare (Browser Rendering) y descarga las actividades de mañana de cada grupo.
 //
-// ESTADO: login y captura de la exportación escritos según la interfaz estándar de OFSC.
-// Los selectores se calibran contra la pantalla real de ericssonchile antes de activarlo.
+// Calibrado el 07-12-2026 contra la consola real de ericssonchile: login #username/#password/#sign-in
+// y descarga directa del CSV de la Consola de despacho (vista lista, jerárquica) por grupo.
 import puppeteer, { type Page } from '@cloudflare/puppeteer';
 import type { Env } from './env';
 import type { Celda } from './logic';
@@ -31,60 +31,59 @@ export function leerCSV(txt: string): Celda[][] {
   return filas.filter(f => f.some(c => c !== ''));
 }
 
-async function escribir(page: Page, selectores: string[], valor: string) {
-  for (const s of selectores) {
-    const el = await page.$(s);
-    if (el) { await el.click({ clickCount: 3 }); await el.type(valor, { delay: 20 }); return; }
-  }
-  throw new Error(`No encontré el campo (${selectores.join(' | ')}) en ${page.url()}`);
-}
-
 async function login(page: Page, env: Env) {
   await page.goto(env.WFM_URL, { waitUntil: 'networkidle2', timeout: 60_000 });
-  await escribir(page, ['#username', 'input[name="username"]', 'input[type="email"]'], env.WFM_USUARIO!);
-  await escribir(page, ['#password', 'input[name="password"]', 'input[type="password"]'], env.WFM_CLAVE!);
+  await page.waitForSelector('#username', { timeout: 30_000 });
+  await page.type('#username', env.WFM_USUARIO!, { delay: 15 });
+  await page.type('#password', env.WFM_CLAVE!, { delay: 15 });
   await Promise.all([
     page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 60_000 }).catch(() => undefined),
-    page.keyboard.press('Enter'),
+    page.click('#sign-in'),
   ]);
-  if (await page.$('input[type="password"]')) throw new Error('WFM rechazó el login (revisa usuario y clave del robot)');
+  // Si WFM avisa que se alcanzó el máximo de sesiones, marca "cerrar la sesión más antigua" y reintenta.
+  if (await page.$('#password')) {
+    const cerrar = await page.$('input[type="checkbox"][id*="del"], input[type="checkbox"][name*="del"]');
+    if (cerrar) {
+      await cerrar.click();
+      await page.type('#password', env.WFM_CLAVE!, { delay: 15 });
+      await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 60_000 }).catch(() => undefined), page.click('#sign-in')]);
+    }
+  }
+  if (await page.$('#password')) throw new Error('WFM rechazó el login (revisa WFM_USUARIO y WFM_CLAVE)');
+}
+
+/** Grupos BIO en WFM: nombre → providerId (se leen de la consola; si no, se usan los conocidos). */
+const GRUPOS_CONOCIDOS: Record<string, string> = { BIO_ZONA_RM_B2C: '6957', BIO_ZONA_NORTE_B2C: '6936' };
+
+async function grupos(page: Page, nombres: string[]): Promise<Record<string, string>> {
+  await page.waitForSelector('button[data-label-pid]', { timeout: 60_000 }).catch(() => undefined);
+  const enPantalla = await page.evaluate(() => {
+    const m: Record<string, string> = {};
+    document.querySelectorAll('button[data-label-pid]').forEach(b => { m[(b.textContent || '').trim()] = b.getAttribute('data-label-pid') || ''; });
+    return m;
+  });
+  const out: Record<string, string> = {};
+  for (const n of nombres) {
+    const id = enPantalla[n] || GRUPOS_CONOCIDOS[n];
+    if (!id) throw new Error(`No encontré el grupo ${n} en WFM`);
+    out[n] = id;
+  }
+  return out;
 }
 
 /**
- * Exporta la lista de actividades de un grupo para una fecha desde la Consola de despacho.
- * Captura la respuesta de la exportación (CSV) desde la red del navegador.
+ * Descarga la exportación CSV de la lista de actividades (misma que Acciones → Exportar en la
+ * Consola de despacho, vista lista, aplicada jerárquicamente) para un grupo y fecha.
  */
-async function exportarGrupo(page: Page, grupo: string, fecha: string): Promise<ArchivoWFM> {
-  const csv = new Promise<string>((ok, mal) => {
-    const t = setTimeout(() => mal(new Error(`WFM no entregó la exportación de ${grupo}`)), 90_000);
-    page.on('response', async r => {
-      const tipo = r.headers()['content-type'] ?? '';
-      const disp = r.headers()['content-disposition'] ?? '';
-      if (/csv|excel|spreadsheet|octet-stream/i.test(tipo) || /attachment/i.test(disp)) {
-        clearTimeout(t); ok(await r.text());
-      }
-    });
-  });
-  // Pasos de la interfaz (a calibrar): grupo en el árbol de recursos → fecha → vista lista → Acciones → Exportar
-  await page.evaluate((g: string) => {
-    const el = [...document.querySelectorAll<HTMLElement>('[role="treeitem"], .resource-tree *')].find(e => e.textContent?.trim() === g);
-    el?.click();
-  }, grupo);
-  await page.evaluate((f: string) => {
-    const i = document.querySelector<HTMLInputElement>('input[type="date"], input.date-picker, input[aria-label*="Fecha"]');
-    if (i) { i.value = f.split('-').reverse().join('/'); i.dispatchEvent(new Event('change', { bubbles: true })); }
-  }, fecha);
-  const clic = async (texto: string) => {
-    const ok = await page.evaluate((t: string) => {
-      const el = [...document.querySelectorAll<HTMLElement>('button, a, [role="menuitem"], [role="button"]')].find(e => e.textContent?.trim() === t);
-      el?.click(); return !!el;
-    }, texto);
-    if (!ok) throw new Error(`No encontré "${texto}" en WFM`);
-    await new Promise(r => setTimeout(r, 1500));
-  };
-  await clic('Acciones');
-  await clic('Exportar');
-  return { nombre: `${grupo}_${fecha}.csv`, filas: leerCSV(await csv) };
+async function exportarGrupo(page: Page, grupo: string, providerId: string, fecha: string): Promise<ArchivoWFM> {
+  const r = await page.evaluate(async (pid: string, f: string) => {
+    const t = Date.now();
+    const u = `/?m=gridexport&a=download&itype=manage&providerId=${pid}&date=${f}&panel=top&view=list&downloadId=bio${t}&dates=${f}&recursively=1&${t}`;
+    const res = await fetch(u, { credentials: 'include' });
+    return { status: res.status, tipo: res.headers.get('content-type') || '', texto: await res.text() };
+  }, providerId, fecha);
+  if (r.status !== 200 || !/csv|comma/i.test(r.tipo)) throw new Error(`WFM no entregó el CSV de ${grupo} (HTTP ${r.status}, ${r.tipo})`);
+  return { nombre: `Actividades-${grupo}_${fecha}.csv`, filas: leerCSV(r.texto) };
 }
 
 export async function descargarWFM(env: Env, fecha: string): Promise<ArchivoWFM[]> {
@@ -94,8 +93,10 @@ export async function descargarWFM(env: Env, fecha: string): Promise<ArchivoWFM[
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
     await login(page, env);
+    const nombres = env.WFM_GRUPOS.split(',').map(s => s.trim()).filter(Boolean);
+    const ids = await grupos(page, nombres);
     const out: ArchivoWFM[] = [];
-    for (const g of env.WFM_GRUPOS.split(',').map(s => s.trim()).filter(Boolean)) out.push(await exportarGrupo(page, g, fecha));
+    for (const g of nombres) out.push(await exportarGrupo(page, g, ids[g], fecha));
     return out;
   } finally {
     await browser.close();
