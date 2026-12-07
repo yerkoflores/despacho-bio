@@ -69,3 +69,18 @@ dialog::backdrop{background:#0006}
 .hgrid td select{min-width:7.5em}
 td.cli{min-width:13em}
 @media(max-width:600px){td.cli{min-width:0}}
+/* Ancho completo y tabla compacta */
+main{max-width:none;padding:14px max(1.5vw,12px) 32px}
+header,.strip{padding-left:max(1.5vw,12px);padding-right:max(1.5vw,12px)}
+.panel.scroll{padding:8px}
+table{font-size:13px}
+th{font-size:12px;padding:6px 5px}
+td{padding:5px;line-height:1.35}
+td select,td input{font-size:13px;min-height:32px;padding:3px 6px}
+td input{min-width:110px}
+td.cli{min-width:10em}
+.note{font-size:12px}
+.tec{display:block;font-size:11px;color:var(--mut);max-width:11em}
+.kpi{padding:6px 12px}
+.kpi .big{font-size:30px}
+.bandeja td:nth-child(7) select{max-width:12em}

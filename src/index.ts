@@ -4,6 +4,7 @@ import { usuarioDe, type Usuario } from './auth';
 import { distribuir, ingresarCarga, manana, registrarError } from './db';
 import { ahoraChile, leerExport, tocaDescarga, type Celda } from './logic';
 import { descargarWFM } from './robot';
+import { correoListo, enviarCorreo, htmlInvitacion } from './mail';
 
 type Ctx = { Bindings: Env; Variables: { u: Usuario } };
 const app = new Hono<Ctx>();
@@ -108,9 +109,15 @@ app.put('/api/m/:t', requiere('ADMIN'), async c => {
   const row = await c.req.json<Record<string, unknown>>();
   if (!row[t.pk]) return c.json({ error: `Falta ${t.pk}` }, 400);
   const vals = t.cols.map(k => (row[k] === '' ? null : row[k] ?? null));
+  const tabla = t.tabla ?? c.req.param('t');
+  const existia = await c.env.DB.prepare(`SELECT 1 FROM ${tabla} WHERE ${t.pk}=?`).bind(row[t.pk]).first();
   await c.env.DB.prepare(`INSERT OR REPLACE INTO ${t.tabla ?? c.req.param('t')} (${t.cols.join(',')}) VALUES (${t.cols.map(() => '?').join(',')})`).bind(...vals).run();
   await audit(c.env, c.get('u'), 'MAESTRO_' + c.req.param('t').toUpperCase(), null, row);
-  return c.json({ ok: true });
+  let invitacion: string | undefined;
+  if (tabla === 'usuarios' && !existia && Number(row.activo ?? 1) === 1) {
+    invitacion = await invitar(c.env, String(row.email), c.get('u')).then(() => 'enviada', (e: Error) => e.message);
+  }
+  return c.json({ ok: true, invitacion });
 });
 app.delete('/api/m/:t/:pk', requiere('ADMIN'), async c => {
   const t = tablas[c.req.param('t')]; if (!t) return c.notFound();
@@ -133,6 +140,18 @@ app.put('/api/horarios', requiere('SUPERVISOR'), async c => {
   return c.json({ guardados: lote.length });
 });
 
+async function invitar(env: Env, email: string, quien: Usuario) {
+  const u = await env.DB.prepare('SELECT email,nombre,rol FROM usuarios WHERE email=?').bind(email).first<{ email: string; nombre: string; rol: string }>();
+  if (!u) throw new Error('Usuario no encontrado');
+  await enviarCorreo(env, [u.email], 'Invitación a la Plataforma de Despacho BIO', htmlInvitacion(u.nombre, u.rol, env.APP_URL, quien.nombre));
+  await audit(env, quien, 'INVITACION', null, { email: u.email });
+}
+app.post('/api/usuarios/:email/invitar', requiere('ADMIN'), async c => {
+  try { await invitar(c.env, c.req.param('email'), c.get('u')); return c.json({ ok: true }); }
+  catch (e) { return c.json({ error: (e as Error).message }, 400); }
+});
+app.get('/api/estado', requiere('ADMIN'), c => c.json({ correo: correoListo(c.env), robot: !!(c.env.WFM_USUARIO && c.env.WFM_CLAVE) }));
+
 app.get('/api/auditoria', requiere('ADMIN'), async c =>
   c.json((await c.env.DB.prepare('SELECT * FROM auditoria ORDER BY id DESC LIMIT 200').all()).results));
 
@@ -150,11 +169,25 @@ async function correrRobot(env: Env, quien: string) {
   }
 }
 
+/** Descarga programada: si falla reintenta una vez a los 2 minutos y, si vuelve a fallar, avisa por correo a los administradores. */
+async function robotProgramado(env: Env) {
+  if (!env.WFM_USUARIO || !env.WFM_CLAVE) { await registrarError(env, 'ROBOT', 'Faltan los secretos WFM_USUARIO y WFM_CLAVE'); return; }
+  let ultimo: unknown;
+  for (let intento = 1; intento <= 2; intento++) {
+    try { await correrRobot(env, 'robot'); return; }
+    catch (e) { ultimo = e; if (intento === 1) await new Promise(r => setTimeout(r, 120_000)); }
+  }
+  if (!correoListo(env)) return;
+  const admins = (await env.DB.prepare(`SELECT email FROM usuarios WHERE rol='ADMIN' AND activo=1`).all<{ email: string }>()).results.map(r => r.email);
+  if (admins.length) await enviarCorreo(env, admins, '⚠ Falló la descarga automática de WFM',
+    `<p>La descarga de la agenda de mañana desde WFM falló dos veces seguidas (${ahoraChile().hora} hora Chile).</p><p>Error: ${String((ultimo as Error)?.message ?? ultimo).replace(/</g, '&lt;')}</p><p>Puedes subir el export a mano en <a href="${env.APP_URL}/#cargas">Cargas WFM</a>. El robot volverá a intentar en la próxima hora programada.</p>`).catch(() => undefined);
+}
+
 export default {
   fetch: app.fetch,
   // Cron cada hora en UTC; aquí se filtra a 08, 10, 12, 14, 16 y 18 h de Chile (cubre horario de verano e invierno).
   async scheduled(_ev: ScheduledController, env: Env, ctx: ExecutionContext) {
     if (!tocaDescarga()) return;
-    ctx.waitUntil(correrRobot(env, 'robot').catch(() => undefined));
+    ctx.waitUntil(robotProgramado(env));
   },
 } satisfies ExportedHandler<Env>;

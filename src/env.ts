@@ -9,4 +9,9 @@ export interface Env {
   WFM_USUARIO?: string;           // secreto
   WFM_CLAVE?: string;             // secreto
   WFM_GRUPOS: string;             // grupos BIO separados por coma
+  APP_URL: string;
+  MS_TENANT_ID?: string;          // correo vía Microsoft Graph (secretos)
+  MS_CLIENT_ID?: string;
+  MS_CLIENT_SECRET?: string;
+  MAIL_FROM?: string;             // buzón remitente, p. ej. despacho@biospa.cl
 }

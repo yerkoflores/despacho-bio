@@ -11,6 +11,7 @@
   "observability": { "enabled": true },
   "vars": {
     "WFM_URL": "https://ericssonchile.fs.ocs.oraclecloud.com/",
-    "WFM_GRUPOS": "BIO_ZONA_RM_B2C,BIO_ZONA_NORTE_B2C"
+    "WFM_GRUPOS": "BIO_ZONA_RM_B2C,BIO_ZONA_NORTE_B2C",
+    "APP_URL": "https://despacho-bio.yflores.workers.dev"
   }
 }

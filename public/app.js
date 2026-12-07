@@ -61,10 +61,10 @@ function vBandeja() {
   <div class="row"><h2>${sup ? 'Bandeja general' : 'Mi bandeja · ' + esc(S.me.despacho || '')}</h2>
   ${sup ? `<select id="fd" aria-label="Despacho"><option value="">Todos los despachos</option><option value="-" ${S.fd === '-' ? 'selected' : ''}>Sin despacho</option>${S.desp.map(d => `<option ${d.nombre === S.fd ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select>` : ''}
   <select id="f" aria-label="Estado">${['TODOS', ...S.me.estados, 'RETIRADAS'].map(e => `<option ${e === S.f ? 'selected' : ''}>${e}</option>`).join('')}</select>
-  <input id="q" placeholder="Buscar ID, comuna, cliente o teléfono" value="${esc(S.q)}" aria-label="Buscar" style="width:17em"></div>
-  <div class="panel scroll"><table class="stack"><thead><tr><th>ID OFSC</th><th>Comuna</th><th>Bloque</th><th>Cliente</th><th>Teléfono</th><th>Plan</th>${sup ? '<th>Despacho</th>' : ''}<th>Estado coordinación</th><th>Observaciones</th><th>Bandeja</th></tr></thead><tbody>
+  <input id="q" placeholder="Buscar ID, comuna, cliente o teléfono" value="${esc(S.q)}" aria-label="Buscar" style="width:19em"></div>
+  <div class="panel scroll"><table class="stack bandeja"><thead><tr><th>ID OFSC</th><th>Comuna</th><th>Bloque</th><th>Cliente</th><th>Teléfono</th><th>Plan</th>${sup ? '<th>Despacho</th>' : ''}<th>Estado coordinación</th><th>Observaciones</th><th>Bandeja</th></tr></thead><tbody>
   ${L.map(o => `<tr class="${o.en_wfm ? '' : 'wfm0'}" title="${o.en_wfm ? '' : 'Ya no aparece en WFM'}">
-   <td><a href="#" data-hist="${esc(o.id_ofsc)}">${esc(o.id_ofsc)}</a>${o.tipo_carga === 'MISMO DIA' ? ' <span class="tag">Mismo día</span>' : ''}${o.tecnico ? `<br><span class="note">${esc(o.tecnico)}</span>` : ''}</td>
+   <td><a href="#" data-hist="${esc(o.id_ofsc)}">${esc(o.id_ofsc)}</a>${o.tipo_carga === 'MISMO DIA' ? ' <span class="tag">Mismo día</span>' : ''}${o.tecnico ? `<span class="tec">${esc(o.tecnico)}</span>` : ''}</td>
    <td>${esc(o.comuna)}${o.aislada ? ' <span class="ais" title="Comuna aislada">⚠</span>' : ''}</td>
    <td style="white-space:nowrap">${esc((o.bloque || '').substring(0, 2))}</td>
    <td class="cli">${esc(o.cliente)}<br><span class="note">${esc(o.direccion)}</span></td>
@@ -164,10 +164,12 @@ const MAESTROS = {
 const campo = (c, v, id) => c[2] ? `<select id="${id}">${c[2].map(o => `<option ${String(v ?? '') === o ? 'selected' : ''}>${o}</option>`).join('')}</select>` : `<input id="${id}" value="${esc(v)}">`;
 async function vAdmin() {
   const m = S.maestro || 'usuarios', def = MAESTROS[m];
-  const rows = await api('/m/' + m);
+  const [rows, est] = await Promise.all([api('/m/' + m), api('/estado').catch(() => ({}))]);
   return `<div class="row"><h2>Administración</h2>${Object.entries(MAESTROS).map(([k, v]) => `<button class="btn ${k === m ? '' : 'alt'}" data-mae="${k}">${v.t.split(' (')[0]}</button>`).join('')}<button class="btn alt" id="aud">Auditoría</button></div>
+  ${m === 'usuarios' && !est.correo ? '<div class="err">El envío de invitaciones por correo aún no está configurado. Mientras tanto, envía el enlace de la plataforma a cada persona.</div>' : ''}
+  ${!est.robot ? '<div class="err">El robot WFM aún no tiene usuario y clave: la descarga automática no correrá hasta configurarlos.</div>' : ''}
   <div class="panel scroll"><h2 style="margin:0 0 8px;font-size:24px">${def.t}</h2><table class="stack"><thead><tr>${def.cols.map(c => `<th>${c[1]}</th>`).join('')}<th></th></tr></thead><tbody>
-  ${rows.map((r, i) => `<tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, r[c[0]], `m${i}_${j}`)}</td>`).join('')}<td style="white-space:nowrap"><button class="btn" data-save="${i}">Guardar</button> <button class="btn alt" data-del="${esc(r[def.pk])}">Borrar</button></td></tr>`).join('')}
+  ${rows.map((r, i) => `<tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, r[c[0]], `m${i}_${j}`)}</td>`).join('')}<td style="white-space:nowrap"><button class="btn" data-save="${i}">Guardar</button> ${m === 'usuarios' ? `<button class="btn alt" data-inv="${esc(r.email)}">Invitar</button> ` : ''}<button class="btn alt" data-del="${esc(r[def.pk])}">Borrar</button></td></tr>`).join('')}
   <tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, '', `mN_${j}`)}</td>`).join('')}<td><button class="btn" data-save="N">Agregar</button></td></tr>
   </tbody></table></div>
   <p class="note">Grupos: RM, NORTE-IQQ-ARI, NORTE-RESTO. Las comunas del Norte sin regla van a NORTE-RESTO; las de RM se reparten entre todos los despachos RM en turno. El acceso es con la cuenta Microsoft de BIO y solo entra quien está activo aquí.</p>`;
@@ -222,8 +224,10 @@ document.addEventListener('click', async e => {
       ['activo', 'aislada'].forEach(k => { if (k in row) row[k] = +row[k]; });
       for (const k of ['comuna', 'nombre', 'despacho', 'grupo']) if (row[k] && !(m === 'usuarios' && k === 'nombre')) row[k] = row[k].toUpperCase();
       if (row.email) row.email = row.email.toLowerCase();
-      await api('/m/' + m, { method: 'PUT', body: row }); toast('Guardado'); if (m === 'despachos') S.desp = []; return render();
+      const r = await api('/m/' + m, { method: 'PUT', body: row });
+      toast(r.invitacion === 'enviada' ? `Usuario creado e invitación enviada a ${row.email}` : r.invitacion ? `Usuario creado. Invitación no enviada: ${r.invitacion}` : 'Guardado'); if (m === 'despachos') S.desp = []; return render();
     }
+    if (t.dataset.inv) { await api(`/usuarios/${encodeURIComponent(t.dataset.inv)}/invitar`, { method: 'POST' }); return toast(`Invitación enviada a ${t.dataset.inv}`); }
     if (t.dataset.del) { const m = S.maestro || 'usuarios'; await api(`/m/${m}/${encodeURIComponent(t.dataset.del)}`, { method: 'DELETE' }); toast('Borrado'); return render(); }
     if (t.dataset.hist) {
       e.preventDefault();
