@@ -18,7 +18,8 @@ jobs:
       - run: npx tsc --noEmit && npx vitest run
       - run: ./scripts/d1-id.sh
       - run: npx wrangler d1 migrations apply despacho-bio --remote
-      - run: npx wrangler deploy
+      - run: ./scripts/access.sh
+      - run: npx wrangler deploy --var ACCESS_AUD:$ACCESS_AUD --var ACCESS_TEAM_DOMAIN:proud-meadow-d603.cloudflareaccess.com
       - name: Secretos del robot WFM (si están definidos en GitHub)
         env:
           WFM_USUARIO: ${{ secrets.WFM_USUARIO }}
