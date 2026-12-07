@@ -20,3 +20,10 @@ Luego proteger el dominio con Cloudflare Access (login Microsoft) y definir `ACC
 
 ## Local
 `npm run db:migrate:local && npm run dev` (usa `DEV_EMAIL` de `.dev.vars`).
+
+## Secretos (GitHub → Settings → Secrets → Actions)
+El workflow los copia al Worker en cada despliegue.
+- `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`: despliegue.
+- `WFM_USUARIO`, `WFM_CLAVE`: usuario dedicado del robot WFM.
+- `MS_TENANT_ID`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET`, `MAIL_FROM`: correo de invitaciones y alertas vía Microsoft Graph (app Entra con Mail.Send de aplicación; remitente buzón compartido).
+Tras crear o cambiar un secreto hay que volver a desplegar (push a main o "Run workflow").
