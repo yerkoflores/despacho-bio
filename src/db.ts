@@ -1,6 +1,6 @@
 // Operaciones sobre D1: ingreso de cargas WFM y reparto.
 import type { Env } from './env';
-import { ahoraChile, repartir, sumarDias, type Actividad, type ConfigTurno, type Despacho, type OrdenReparto } from './logic';
+import { ahoraChile, esCerrada, repartir, sumarDias, type Actividad, type ConfigTurno, type Despacho, type EstadoWFM, type OrdenReparto } from './logic';
 
 const CAMPOS_WFM = ['id_externo', 'tipo_actividad', 'fecha_agenda', 'rut', 'trabajo', 'estado_wfm', 'tipo_vivienda',
   'cliente', 'direccion', 'bloque', 'plan', 'zona_trabajo', 'comuna', 'propietario_red', 'telefono', 'correo',
@@ -96,3 +96,14 @@ export async function distribuir(env: Env, fecha: string, usuario: string): Prom
 }
 
 export const manana = () => sumarDias(ahoraChile().fecha, 1);
+
+/** Guarda el resultado final de WFM (completada, no realizada, cancelada...) en las órdenes que ya existen. */
+export async function registrarCierre(env: Env, estados: EstadoWFM[]): Promise<number> {
+  const cerr = estados.filter(e => esCerrada(e.estado) && e.fecha);
+  if (!cerr.length) return 0;
+  const st = env.DB.prepare(`UPDATE ordenes SET estado_final=?, cierre_ts=datetime('now') WHERE id_ofsc=? AND fecha_agenda=?`);
+  const lote = cerr.map(e => st.bind(e.estado.toUpperCase(), e.id_ofsc, e.fecha));
+  let n = 0;
+  for (let i = 0; i < lote.length; i += 50) (await env.DB.batch(lote.slice(i, i + 50))).forEach(r => { n += r.meta.changes ?? 0; });
+  return n;
+}

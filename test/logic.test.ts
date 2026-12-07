@@ -97,3 +97,19 @@ describe('repartir', () => {
     expect(r.size).toBe(0);
   });
 });
+
+import { leerEstados, esFinalizada, esCerrada } from '../src/logic';
+import { leerCSV } from '../src/robot';
+describe('cierre WFM', () => {
+  it('lee estados finales del CSV de WFM, con saltos de línea dentro de campos', () => {
+    const csv = '"Recurso","ID OFSC","Tipo de actividad","Fecha Agendamiento","Estado de actividad","Notas"\n' +
+      '"Tec 1","100","Instalación-Hogar-Fibra","06/12/26","completada","linea1\nlinea2"\n' +
+      '"Tec 1","-5","Almuerzo","06/12/26","pendiente",""\n' +
+      '"Tec 2","101","Reparación-Hogar-Fibra","06/12/26","no realizada","x"\n';
+    const e = leerEstados(leerCSV(csv));
+    expect(e).toEqual([{ id_ofsc: '100', fecha: '2026-12-06', estado: 'completada' }, { id_ofsc: '101', fecha: '2026-12-06', estado: 'no realizada' }]);
+    expect(esFinalizada('completada')).toBe(true);
+    expect(esCerrada('no realizada')).toBe(true);
+    expect(esCerrada('pendiente')).toBe(false);
+  });
+});

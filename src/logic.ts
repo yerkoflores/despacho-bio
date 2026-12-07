@@ -173,3 +173,28 @@ export function repartir(
   }
   return res;
 }
+
+// ---------- Cierre (resultado final en WFM) ----------
+
+export interface EstadoWFM { id_ofsc: string; fecha: string; estado: string }
+
+/** Lee de un export WFM el estado de cada actividad (todas, no solo pendientes; sin almuerzos). */
+export function leerEstados(valores: Celda[][]): EstadoWFM[] {
+  if (valores.length < 2) return [];
+  const cab = valores[0].map(c => norm(String(c ?? '')));
+  const i = (n: string) => cab.indexOf(norm(n));
+  const id = i('ID OFSC'), est = i('Estado de actividad'), fec = i('Fecha Agendamiento'), tipo = i('Tipo de actividad');
+  if (id < 0 || est < 0) return [];
+  const out: EstadoWFM[] = [];
+  for (const f of valores.slice(1)) {
+    const v = String(f[id] ?? '').trim().replace(/\.0$/, '');
+    if (!v || v.startsWith('-') || String(f[tipo] ?? '') === 'Almuerzo') continue;
+    out.push({ id_ofsc: v, fecha: aFecha(fec >= 0 ? f[fec] : ''), estado: String(f[est] ?? '').trim().toLowerCase() });
+  }
+  return out;
+}
+
+/** Clasificación para efectividad. */
+export const AGENDADA = new Set(['CONFIRMADA', 'ADELANTA']);
+export const esFinalizada = (e: string | null) => !!e && /complet/i.test(e);
+export const esCerrada = (e: string | null) => !!e && !/pendiente|iniciad|en ruta/i.test(e);

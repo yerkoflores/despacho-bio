@@ -20,7 +20,7 @@ const tag = e => `<span class="tag ${e === 'CONFIRMADA' ? 'CONFIRMADA' : e === '
 const nivel = () => NIVEL[S.me.rol];
 
 const VISTAS = [
-  ['bandeja', 'Bandeja', 1], ['supervision', 'Supervisión', 2], ['cargas', 'Cargas WFM', 2],
+  ['bandeja', 'Bandeja', 1], ['dashboard', 'Dashboard', 2], ['supervision', 'Supervisión', 2], ['cargas', 'Cargas WFM', 2],
   ['horarios', 'Horarios', 2], ['admin', 'Administración', 3],
 ];
 
@@ -133,7 +133,7 @@ async function subir(files) {
   }
   toast('Procesando carga…');
   const r = await api('/cargas', { method: 'POST', body: { archivos } });
-  toast(`Carga lista: ${r.nuevas} nuevas, ${r.actualizadas} actualizadas, ${r.asignadas} repartidas`);
+  toast(`Carga lista: ${r.nuevas} nuevas, ${r.actualizadas} actualizadas, ${r.asignadas} repartidas${r.cierres ? `, ${r.cierres} cierres` : ''}`);
   render();
 }
 
@@ -175,13 +175,43 @@ async function vAdmin() {
   <p class="note">Grupos: RM, NORTE-IQQ-ARI, NORTE-RESTO. Las comunas del Norte sin regla van a NORTE-RESTO; las de RM se reparten entre todos los despachos RM en turno. El acceso es con la cuenta Microsoft de BIO y solo entra quien está activo aquí.</p>`;
 }
 
+
+// ---------- Dashboard ----------
+const COLOR_EST = { CONFIRMADA: 'var(--ok)', 'SIN CONTACTO': 'var(--warn)', PENDIENTE: '#7d8aa8', REAGENDA: '#3b82c4', ADELANTA: '#2aa198', RECHAZA: 'var(--red)', CANCELADA: '#a33', 'DIRECCION ERRADA': '#b05cc8', DUPLICADA: '#8a6d3b', 'SIN AGENDA': '#555', 'RETIRADA DE BANDEJA': '#CC263B' };
+const sumF = f => { const d = new Date(S.me.hoy + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + f); return d.toISOString().substring(0, 10); };
+const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
+async function vDashboard() {
+  S.dd ??= S.me.manana; S.dh ??= S.me.manana;
+  const zs = S.me.zona ? '' : `<select id="dz" aria-label="Zona"><option value="">Todas las zonas</option>${['RM', 'NORTE'].map(z => `<option ${z === S.dz ? 'selected' : ''}>${z}</option>`).join('')}</select>`;
+  const d = await api(`/dashboard?desde=${S.dd}&hasta=${S.dh}&zona=${S.dz || ''}`);
+  const estados = [...S.me.estados, 'RETIRADA DE BANDEJA'];
+  const filas = Object.entries(d.despachos).sort((a, b) => b[1].total - a[1].total);
+  const T = filas.reduce((t, [, x]) => { for (const k of ['total', 'agendadas', 'no_agendadas', 'finalizadas', 'fin_agendadas', 'no_realizadas', 'sin_cierre']) t[k] = (t[k] || 0) + x[k]; return t; }, {});
+  const efc = v => `<span class="ef ${v >= 80 ? 'b' : v >= 60 ? 'm' : 'r'}">${v}%</span>`;
+  const filaEf = (n, x) => `<tr><td>${esc(n)}</td><td class="n">${x.total}</td><td class="n">${x.agendadas}</td><td class="n">${x.no_agendadas}</td><td class="n">${efc(pct(x.agendadas, x.total))}</td><td class="n">${x.finalizadas}</td><td class="n">${x.fin_agendadas}</td><td class="n">${x.no_realizadas}</td><td class="n">${x.sin_cierre}</td><td class="n">${x.agendadas && x.sin_cierre < x.total ? efc(pct(x.fin_agendadas, x.agendadas)) : '<span class="muted">—</span>'}</td></tr>`;
+  return `<div class="row"><h2>Dashboard</h2>
+  <span class="quick">${[['Mañana', 1, 1], ['Hoy', 0, 0], ['Ayer', -1, -1], ['Últimos 7 días', -7, -1], ['Últimos 30 días', -30, -1]].map(([l, a, b]) => `<button class="btn ${S.dd === sumF(a) && S.dh === sumF(b) ? '' : 'alt'}" data-rq="${a},${b}">${l}</button>`).join(' ')}</span>
+  <label class="note">Desde <input type="date" id="dd" value="${S.dd}"></label><label class="note">Hasta <input type="date" id="dh" value="${S.dh}"></label>${zs}</div>
+  <div class="est">${estados.map(e => { const v = d.porEstado[e] || 0; return `<div class="kpi" style="--c:${COLOR_EST[e] || '#7d8aa8'}"><b class="big">${v}</b><small>${esc(e.toLowerCase())}<span class="pct">${pct(v, d.total)}%</span></small></div>`; }).join('')}
+  <div class="kpi" style="--c:var(--blue2)"><b class="big">${d.total}</b><small>total órdenes</small></div></div>
+  <div class="grid2">
+  <div class="panel scroll"><h2 style="margin:0 0 6px;font-size:22px">Estados por despacho</h2><table><thead><tr><th>Despacho</th><th class="n">Total</th>${estados.map(e => `<th class="n" title="${esc(e)}">${esc(e.split(' ').map(w => w[0] + w.slice(1, 4).toLowerCase()).join(' '))}</th>`).join('')}</tr></thead><tbody>
+  ${filas.map(([n, x]) => `<tr><td>${esc(n)}</td><td class="n"><b>${x.total}</b></td>${estados.map(e => `<td class="n">${x.estados[e] || ''}</td>`).join('')}</tr>`).join('') || '<tr><td class="note" colspan="13">Sin órdenes en el período.</td></tr>'}
+  </tbody></table></div>
+  <div class="panel"><h2 style="margin:0 0 6px;font-size:22px">Tipos de actividad</h2>${Object.entries(d.porTipo).sort((a, b) => b[1] - a[1]).map(([t, v]) => `<div class="bar"><span class="lbl">${esc(t)}</span><span class="t" style="width:${Math.max(pct(v, d.total), 2)}%"><i style="width:100%;background:var(--blue2)"></i></span><b class="big" style="font-size:20px;text-align:right">${v}</b></div>`).join('') || '<p class="note">Sin datos.</p>'}</div></div>
+  <div class="panel scroll"><div class="row" style="margin-bottom:6px"><h2 style="margin:0;font-size:22px">Efectividad por despacho</h2>${nivel() >= 3 ? `<button class="btn alt" id="cierre">Actualizar cierre desde WFM (${fmtF(S.dd)}${S.dd !== S.dh ? ' a ' + fmtF(S.dh) : ''})</button>` : ''}</div>
+  <table><thead><tr><th>Despacho</th><th class="n">Órdenes</th><th class="n">Agendadas</th><th class="n">No agendadas</th><th class="n">% agendamiento</th><th class="n">Finalizadas</th><th class="n">Finalizadas agendadas</th><th class="n">No realizadas</th><th class="n">Sin cierre</th><th class="n">Efectividad</th></tr></thead><tbody>
+  ${filas.map(([n, x]) => filaEf(n, x)).join('')}${filas.length ? filaEf('Total', T).replace('<tr>', '<tr style="font-weight:700">') : ''}</tbody></table>
+  <p class="note">Agendadas = confirmadas o adelantadas. No agendadas = el resto, incluidas las retiradas de bandeja. Finalizadas = completadas en WFM; no realizadas = cerradas sin completar (no realizada, cancelada, suspendida). Efectividad = finalizadas agendadas / agendadas. El cierre se baja solo de WFM cada mañana para el día anterior; las fechas futuras aparecen "sin cierre".</p></div>`;
+}
+
 // ---------- Render y eventos ----------
 async function render() {
   const v = S.vista;
   $('tabs').innerHTML = VISTAS.filter(x => nivel() >= x[2]).map(x => `<a href="#${x[0]}" class="${x[0] === v ? 'on' : ''}">${x[1]}</a>`).join('');
   try {
     if (v === 'bandeja' || v === 'supervision') await cargarOrdenes();
-    $('app').innerHTML = v === 'bandeja' ? vBandeja() : v === 'supervision' ? vSupervision() : v === 'cargas' ? await vCargas() : v === 'horarios' ? await vHorarios() : await vAdmin();
+    $('app').innerHTML = v === 'bandeja' ? vBandeja() : v === 'supervision' ? vSupervision() : v === 'dashboard' ? await vDashboard() : v === 'cargas' ? await vCargas() : v === 'horarios' ? await vHorarios() : await vAdmin();
   } catch (e) { $('app').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 function ruta() {
@@ -201,6 +231,8 @@ document.addEventListener('change', async e => {
     if (t.id === 'f') { S.f = t.value; return render(); }
     if (t.id === 'fd') { S.fd = t.value; return render(); }
     if (t.id === 'z') { S.z = t.value; return render(); }
+    if (t.id === 'dd' || t.id === 'dh') { S[t.id] = t.value; if (S.dd > S.dh) S.dh = S.dd; return render(); }
+    if (t.id === 'dz') { S.dz = t.value; return render(); }
     if (t.id === 'file') return await subir(t.files);
     if (t.dataset.k) { await patch(t.dataset.id, { [t.dataset.k]: t.value }); toast('Guardado'); if (t.dataset.k !== 'observaciones') render(); return; }
     if (t.dataset.ret && t.value) { await patch(t.dataset.ret, { retirada: true, motivo_retiro: t.value }); toast(`Orden ${t.dataset.ret} retirada de bandeja`); return render(); }
@@ -217,6 +249,8 @@ document.addEventListener('click', async e => {
     if (t.id === 'robot') { t.disabled = true; toast('Descargando desde WFM… puede tardar 1 o 2 minutos'); const r = await api('/robot', { method: 'POST' }).finally(() => { t.disabled = false; }); toast(`Listo: ${r.nuevas} nuevas, ${r.actualizadas} actualizadas`); return render(); }
     if (t.dataset.undo) { await patch(t.dataset.undo, { retirada: false }); return render(); }
     if (t.dataset.sem) { e.preventDefault(); const d = new Date((S.semana || S.me.hoy) + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + +t.dataset.sem); S.semana = d.toISOString().substring(0, 10); return render(); }
+    if (t.dataset.rq) { const [a, b] = t.dataset.rq.split(',').map(Number); S.dd = sumF(a); S.dh = sumF(b); return render(); }
+    if (t.id === 'cierre') { t.disabled = true; toast('Bajando el cierre desde WFM…'); let n = 0; for (let f = S.dd; f <= S.dh && f <= S.me.hoy; f = (d => (d.setUTCDate(d.getUTCDate() + 1), d.toISOString().substring(0, 10)))(new Date(f + 'T12:00:00Z'))) n += (await api('/robot/cierre', { method: 'POST', body: { fecha: f } })).cierres; toast(`${n} cierres registrados`); return render(); }
     if (t.dataset.mae) { S.maestro = t.dataset.mae; return render(); }
     if (t.dataset.save) {
       const m = S.maestro || 'usuarios', def = MAESTROS[m], i = t.dataset.save;

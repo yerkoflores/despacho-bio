@@ -84,3 +84,20 @@ td.cli{min-width:10em}
 .kpi{padding:6px 12px}
 .kpi .big{font-size:30px}
 .bandeja td:nth-child(7) select{max-width:12em}
+
+.marca{display:flex;align-items:center;gap:10px;text-decoration:none;color:#fff}
+.marca .logo{background:#fff;border-radius:8px;padding:5px 9px;display:flex;align-items:center}
+.marca img{height:26px;display:block}
+.marca .ag{font-size:12px;line-height:1.1;opacity:.9;max-width:5.5em}
+header h1{font-size:26px;border-left:1px solid #ffffff55;padding-left:14px}
+@media(max-width:600px){.marca .ag{display:none}header h1{font-size:22px}}
+/* Dashboard */
+.est{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:14px}
+.est .kpi{border-left:5px solid var(--c,#7d8aa8)}
+.est .kpi small{display:block;color:var(--mut);font-size:12px}
+.pct{color:var(--mut);font-size:12px;margin-left:4px}
+.ef{font-weight:700}
+.ef.b{color:var(--ok)}.ef.m{color:var(--warn)}.ef.r{color:var(--red)}
+.mini{display:inline-block;height:8px;border-radius:4px;background:var(--blue2);vertical-align:middle;margin-right:6px}
+.quick button{min-height:34px;padding:5px 12px}
+.grid2{align-items:start}

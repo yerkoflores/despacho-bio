@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
 import type { Env } from './env';
 import { usuarioDe, type Usuario } from './auth';
-import { distribuir, ingresarCarga, manana, registrarError } from './db';
-import { ahoraChile, leerExport, tocaDescarga, type Celda } from './logic';
+import { distribuir, ingresarCarga, manana, registrarCierre, registrarError } from './db';
+import { AGENDADA, ahoraChile, esCerrada, esFinalizada, leerEstados, leerExport, sumarDias, tocaDescarga, type Celda } from './logic';
 import { descargarWFM } from './robot';
 import { correoListo, enviarCorreo, htmlInvitacion } from './mail';
 
@@ -83,8 +83,13 @@ app.post('/api/cargas', requiere('SUPERVISOR'), async c => {
   const b = await c.req.json<{ archivos: { nombre: string; filas: Celda[][] }[] }>();
   let leidas = 0, desc = 0; const acts = [];
   for (const a of b.archivos ?? []) { const r = leerExport(a.filas); leidas += r.filas; desc += r.descartadas; acts.push(...r.actividades); }
-  if (!acts.length) return c.json({ error: 'No se encontraron actividades pendientes en los archivos' }, 400);
-  return c.json(await ingresarCarga(c.env, 'MANUAL', b.archivos.length, leidas, desc, acts, c.get('u').email));
+  let cierres = 0;
+  for (const a of b.archivos ?? []) cierres += await registrarCierre(c.env, leerEstados(a.filas));
+  if (!acts.length) {
+    if (cierres) return c.json({ id: 0, leidas, nuevas: 0, actualizadas: 0, descartadas: desc, asignadas: 0, cierres, fechas: [] });
+    return c.json({ error: 'No se encontraron actividades pendientes ni cierres en los archivos' }, 400);
+  }
+  return c.json({ ...(await ingresarCarga(c.env, 'MANUAL', b.archivos.length, leidas, desc, acts, c.get('u').email)), cierres });
 });
 app.get('/api/cargas', async c => c.json((await c.env.DB.prepare('SELECT * FROM cargas ORDER BY id DESC LIMIT 30').all()).results));
 app.post('/api/robot', requiere('ADMIN'), async c => {
@@ -152,6 +157,42 @@ app.post('/api/usuarios/:email/invitar', requiere('ADMIN'), async c => {
 });
 app.get('/api/estado', requiere('ADMIN'), c => c.json({ correo: correoListo(c.env), robot: !!(c.env.WFM_USUARIO && c.env.WFM_CLAVE) }));
 
+// ---------- Dashboard ----------
+app.get('/api/dashboard', requiere('SUPERVISOR'), async c => {
+  const u = c.get('u');
+  const desde = c.req.query('desde') || manana(), hasta = c.req.query('hasta') || desde;
+  const zona = u.zona || c.req.query('zona') || '';
+  const r = await c.env.DB.prepare(`SELECT fecha_agenda, zona, despacho, estado_coord, retirada, estado_final, tipo_actividad
+    FROM ordenes WHERE fecha_agenda BETWEEN ? AND ? AND en_wfm=1 ${zona ? 'AND zona=?' : ''}`).bind(...(zona ? [desde, hasta, zona] : [desde, hasta]))
+    .all<{ fecha_agenda: string; zona: string; despacho: string | null; estado_coord: string; retirada: number; estado_final: string | null; tipo_actividad: string }>();
+  const est = (o: { retirada: number; estado_coord: string }) => (o.retirada ? 'RETIRADA DE BANDEJA' : o.estado_coord);
+  const porEstado: Record<string, number> = {}, porTipo: Record<string, number> = {}, porFecha: Record<string, Record<string, number>> = {};
+  const desp: Record<string, { total: number; agendadas: number; no_agendadas: number; finalizadas: number; fin_agendadas: number; no_realizadas: number; sin_cierre: number; estados: Record<string, number> }> = {};
+  for (const o of r.results) {
+    const e = est(o);
+    porEstado[e] = (porEstado[e] ?? 0) + 1;
+    porTipo[o.tipo_actividad || 'Sin tipo'] = (porTipo[o.tipo_actividad || 'Sin tipo'] ?? 0) + 1;
+    (porFecha[o.fecha_agenda] ??= {})[e] = (porFecha[o.fecha_agenda][e] ?? 0) + 1;
+    const d = (desp[o.despacho || 'Sin despacho'] ??= { total: 0, agendadas: 0, no_agendadas: 0, finalizadas: 0, fin_agendadas: 0, no_realizadas: 0, sin_cierre: 0, estados: {} });
+    d.total++; d.estados[e] = (d.estados[e] ?? 0) + 1;
+    const ag = !o.retirada && AGENDADA.has(o.estado_coord);
+    if (ag) d.agendadas++; else d.no_agendadas++;
+    if (esFinalizada(o.estado_final)) { d.finalizadas++; if (ag) d.fin_agendadas++; }
+    else if (esCerrada(o.estado_final)) d.no_realizadas++;
+    else d.sin_cierre++;
+  }
+  return c.json({ desde, hasta, zona, total: r.results.length, porEstado, porTipo, porFecha, despachos: desp });
+});
+app.post('/api/robot/cierre', requiere('ADMIN'), async c => {
+  const { fecha } = await c.req.json<{ fecha?: string }>().catch(() => ({ fecha: undefined }));
+  const f = fecha || sumarDias(ahoraChile().fecha, -1);
+  try {
+    let n = 0;
+    for (const a of await descargarWFM(c.env, f)) n += await registrarCierre(c.env, leerEstados(a.filas));
+    return c.json({ fecha: f, cierres: n });
+  } catch (e) { return c.json({ error: String((e as Error).message || e) }, 500); }
+});
+
 app.get('/api/auditoria', requiere('ADMIN'), async c =>
   c.json((await c.env.DB.prepare('SELECT * FROM auditoria ORDER BY id DESC LIMIT 200').all()).results));
 
@@ -159,14 +200,22 @@ app.get('/api/auditoria', requiere('ADMIN'), async c =>
 async function correrRobot(env: Env, quien: string) {
   const fecha = manana();
   try {
-    const archivos = await descargarWFM(env, fecha);
+    const ayer = sumarDias(ahoraChile().fecha, -1);
+    const todos = await descargarWFM(env, fecha, ayer);   // agenda de mañana + cierre de ayer, una sola sesión
+    const archivos = todos.filter(a => a.fecha === fecha);
     let leidas = 0, desc = 0; const acts = [];
     for (const a of archivos) {
       const r = leerExport(a.filas); leidas += r.filas; desc += r.descartadas;
       const zona = /NORTE/i.test(a.nombre) ? 'NORTE' as const : 'RM' as const;  // la zona la define el grupo WFM del archivo
       acts.push(...r.actividades.filter(x => x.fecha_agenda === fecha).map(x => ({ ...x, zona })));
     }
-    return await ingresarCarga(env, 'ROBOT', archivos.length, leidas, desc, acts, quien);
+    const res = await ingresarCarga(env, 'ROBOT', archivos.length, leidas, desc, acts, quien);
+    let cierres = 0;
+    for (const a of archivos) cierres += await registrarCierre(env, leerEstados(a.filas));
+    // Cierre del día anterior (finalizadas / no realizadas) para medir efectividad
+    for (const a of todos.filter(x => x.fecha === ayer)) cierres += await registrarCierre(env, leerEstados(a.filas));
+    await env.DB.prepare('UPDATE cargas SET detalle=? WHERE id=?').bind(`Cierres WFM registrados: ${cierres}`, res.id).run();
+    return { ...res, cierres };
   } catch (e) {
     await registrarError(env, 'ROBOT', String((e as Error).stack || e));
     throw e;

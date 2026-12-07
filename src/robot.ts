@@ -7,7 +7,7 @@ import puppeteer, { type Page } from '@cloudflare/puppeteer';
 import type { Env } from './env';
 import type { Celda } from './logic';
 
-export interface ArchivoWFM { nombre: string; filas: Celda[][] }
+export interface ArchivoWFM { nombre: string; fecha: string; filas: Celda[][] }
 
 /** CSV → matriz (soporta comillas, ; o , como separador). */
 export function leerCSV(txt: string): Celda[][] {
@@ -83,10 +83,11 @@ async function exportarGrupo(page: Page, grupo: string, providerId: string, fech
     return { status: res.status, tipo: res.headers.get('content-type') || '', texto: await res.text() };
   }, providerId, fecha);
   if (r.status !== 200 || !/csv|comma/i.test(r.tipo)) throw new Error(`WFM no entregó el CSV de ${grupo} (HTTP ${r.status}, ${r.tipo})`);
-  return { nombre: `Actividades-${grupo}_${fecha}.csv`, filas: leerCSV(r.texto) };
+  return { nombre: `Actividades-${grupo}_${fecha}.csv`, fecha, filas: leerCSV(r.texto) };
 }
 
-export async function descargarWFM(env: Env, fecha: string): Promise<ArchivoWFM[]> {
+/** Descarga, en una sola sesión de WFM, los exports de todos los grupos para cada fecha pedida. */
+export async function descargarWFM(env: Env, ...fechas: string[]): Promise<ArchivoWFM[]> {
   if (!env.WFM_USUARIO || !env.WFM_CLAVE) throw new Error('Faltan los secretos WFM_USUARIO y WFM_CLAVE');
   const browser = await puppeteer.launch(env.BROWSER);
   try {
@@ -96,7 +97,7 @@ export async function descargarWFM(env: Env, fecha: string): Promise<ArchivoWFM[
     const nombres = env.WFM_GRUPOS.split(',').map(s => s.trim()).filter(Boolean);
     const ids = await grupos(page, nombres);
     const out: ArchivoWFM[] = [];
-    for (const g of nombres) out.push(await exportarGrupo(page, g, ids[g], fecha));
+    for (const f of fechas) for (const g of nombres) out.push(await exportarGrupo(page, g, ids[g], f));
     return out;
   } finally {
     await browser.close();
