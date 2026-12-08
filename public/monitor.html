@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Monitor Despacho BIO</title>
+<meta name="theme-color" content="#173D6B">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Despacho BIO">
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Open+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#FAF8F3,#10182a);--card:light-dark(#fff,#18233a);--ink:light-dark(#1B2C4C,#e9edf5);--mut:light-dark(#5b6378,#9aa4ba);--line:light-dark(#e3dfd4,#2a3753);--ok:light-dark(#1f7a4d,#5cc28d);--warn:light-dark(#a86a00,#e8b04a);--red:#CC263B;--blue:light-dark(#173D6B,#6f9bd6)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.45 "Open Sans",system-ui,sans-serif;padding-bottom:env(safe-area-inset-bottom)}
+header{background:#173D6B;color:#fff;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;align-items:center;gap:10px}
+header .logo{background:#fff;border-radius:8px;padding:4px 8px;display:flex}
+header img{height:22px}
+header h1{font:400 24px/1 "Bebas Neue",Impact,sans-serif;margin:0;flex:1}
+header button{background:#ffffff22;color:#fff;border:0;border-radius:999px;padding:8px 14px;font:600 13px "Open Sans",sans-serif;min-height:38px}
+main{padding:14px 16px 24px;max-width:960px;margin:0 auto;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.st{display:flex;gap:14px;align-items:center;border-left:6px solid var(--c)}
+.st .ic{width:46px;height:46px;border-radius:50%;background:var(--c);color:#fff;display:grid;place-items:center;font-size:24px;flex:none}
+.st b{display:block;font-size:17px}
+.st span{color:var(--mut);font-size:13px}
+h2{font:400 22px/1 "Bebas Neue",Impact,sans-serif;margin:0 0 10px;display:flex;justify-content:space-between;align-items:baseline}
+h2 small{font:12px "Open Sans",sans-serif;color:var(--mut)}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:8px}
+.k{border-radius:10px;padding:10px 12px;background:color-mix(in srgb,var(--c,var(--blue)) 10%,transparent);border:1px solid color-mix(in srgb,var(--c,var(--blue)) 30%,transparent)}
+.k b{display:block;font:400 36px/1 "Bebas Neue",Impact,sans-serif;color:var(--c,var(--ink))}
+.k span{font-size:12px;color:var(--mut)}
+.k.big b{font-size:48px}
+.zs{display:flex;gap:6px}
+.zs button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:6px 14px;font:600 13px "Open Sans",sans-serif;min-height:36px}
+.zs button[aria-pressed=true]{background:#173D6B;color:#fff;border-color:#173D6B}
+.rk{display:grid;gap:10px}
+.rk div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;font-size:13px}
+.rk i{grid-column:1/-1;height:8px;border-radius:4px;background:var(--line);overflow:hidden;display:block}
+.rk i s{display:block;height:100%;background:var(--c)}
+.foot{color:var(--mut);font-size:12px;text-align:center}
+.err{color:var(--red)}
+a{color:var(--blue)}
+</style>
+</head>
+<body>
+<header><span class="logo"><img src="/logo-bio.png" alt="BIO"></span><h1>Monitor despacho</h1><button id="r" aria-label="Actualizar">Actualizar</button></header>
+<main id="m"><div class="card">Cargando…</div></main>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
+const hCL = ts => ts ? new Date(ts.replace(' ', 'T') + 'Z').toLocaleString('es-CL', { timeZone: 'America/Santiago', weekday: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+const ff = f => { const [y, m, d] = f.split('-'); return new Date(Date.UTC(y, m - 1, d, 12)).toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'UTC' }); };
+let zona = ''; try { zona = localStorage.getItem('mon-zona') || ''; } catch {}
+const k = (v, t, c, cls = '') => `<div class="k ${cls}" ${c ? `style="--c:${c}"` : ''}><b>${v}</b><span>${t}</span></div>`;
+
+async function cargar() {
+  let d;
+  try {
+    const r = await fetch('/api/monitor?zona=' + zona, { credentials: 'include' });
+    if (r.status === 403) { const j = await r.json().catch(() => ({})); throw new Error(j.error || 'Sin acceso'); }
+    if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) { location.href = '/monitor'; return; }
+    d = await r.json();
+  } catch (e) { $('m').innerHTML = `<div class="card err">${esc(e.message)}</div>`; return; }
+  const u = d.ultima, e = d.error;
+  const minDesde = u ? (Date.now() - new Date(u.fecha_hora.replace(' ', 'T') + 'Z')) / 60000 : 1e9;
+  const errReciente = e && (!u || e.id > u.id);
+  const enHorario = d.ahora.minutos >= 8 * 60 + 30 && d.ahora.minutos <= 19 * 60;
+  const atrasada = enHorario && minDesde > 150;
+  const ok = d.robot && u && !errReciente && !atrasada;
+  const c = ok ? 'var(--ok)' : errReciente || !d.robot ? 'var(--red)' : 'var(--warn)';
+  const msg = !d.robot ? 'Robot sin usuario WFM configurado' : errReciente ? 'Falló la última descarga desde WFM' : atrasada ? 'Descarga atrasada' : !u ? 'Aún no hay descargas automáticas' : 'Descarga desde WFM al día';
+  const M = d.manana, A = d.ayer;
+  const finSinAg = (A.finalizadas || 0) - (A.fin_agendadas || 0), agNoFin = (A.agendadas || 0) - (A.fin_agendadas || 0);
+  const rk = (d.despachosAyer || []).filter(x => x.agendadas).map(x => ({ ...x, ef: pct(x.fin_agendadas, x.agendadas) })).sort((a, b) => b.ef - a.ef);
+  $('m').innerHTML = `
+  <div class="card st" style="--c:${c}"><div class="ic">${ok ? '✓' : '!'}</div><div><b>${msg}</b>
+  <span>${u ? `Última: ${esc(hCL(u.fecha_hora))} · ${u.nuevas} nuevas, ${u.actualizadas} actualizadas` : ''}${errReciente ? `<br><span class="err">Error ${esc(hCL(e.fecha_hora))}: ${esc((e.detalle || '').split('\n')[0].slice(0, 140))}</span>` : ''}<br>Próxima: ${esc(d.proxima)}</span></div></div>
+  <div class="zs" role="group" aria-label="Zona">${!d.zona ? ['', 'RM', 'NORTE'].map(z => `<button data-z="${z}" aria-pressed="${z === zona}">${z || 'Todas'}</button>`).join('') : `<button aria-pressed="true">${esc(d.zona)}</button>`}</div>
+  <div class="card"><h2>Agenda de mañana <small>${esc(ff(M.fecha))}</small></h2><div class="g">
+  ${k(M.total || 0, 'Órdenes', '', 'big')}${k(M.agendadas || 0, `Agendadas · ${pct(M.agendadas, M.total)}%`, 'var(--ok)', 'big')}${k(M.no_agendadas || 0, 'No agendadas', 'var(--warn)', 'big')}
+  ${k(M.porEstado['SIN CONTACTO'] || 0, 'Sin contacto', 'var(--warn)')}${k(M.porEstado['PENDIENTE'] || 0, 'Por llamar')}${k(M.porEstado['REAGENDA'] || 0, 'Reagenda')}${k(M.porEstado['RETIRADA DE BANDEJA'] || 0, 'Retiradas de bandeja', 'var(--red)')}</div></div>
+  <div class="card"><h2>Cierre de ayer <small>${esc(ff(A.fecha))}</small></h2><div class="g">
+  ${k(A.agendadas ? pct(A.fin_agendadas, A.agendadas) + '%' : '—', 'Efectividad (finalizadas de las agendadas)', 'var(--ok)', 'big')}${k(A.fin_agendadas || 0, 'Agendadas y finalizadas', 'var(--ok)', 'big')}${k(finSinAg, 'No agendadas pero finalizadas', '#3b82c4', 'big')}
+  ${k(agNoFin, 'Agendadas no finalizadas', 'var(--warn)')}${k(A.no_realizadas || 0, 'No realizadas / canceladas', 'var(--red)')}${k(A.finalizadas || 0, 'Total finalizadas')}${k(A.sin_cierre || 0, 'Sin cierre en WFM')}</div></div>
+  ${rk.length ? `<div class="card"><h2>Efectividad por despacho <small>ayer</small></h2><div class="rk">${rk.map(x => `<div style="--c:${x.ef >= 80 ? 'var(--ok)' : x.ef >= 60 ? 'var(--warn)' : 'var(--red)'}"><span>${esc(x.n)}</span><b>${x.ef}% · ${x.fin_agendadas}/${x.agendadas}</b><i><s style="width:${x.ef}%"></s></i></div>`).join('')}</div></div>` : ''}
+  <p class="foot">Actualizado ${new Date().toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })} · se refresca cada 5 minutos · <a href="/#dashboard">Abrir plataforma</a></p>`;
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.id === 'r') cargar();
+  if (b.dataset.z !== undefined) { zona = b.dataset.z; try { localStorage.setItem('mon-zona', zona); } catch {} cargar(); }
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) cargar(); });
+cargar(); setInterval(cargar, 5 * 60 * 1000);
+}
+</script>
+</body>
+</html>

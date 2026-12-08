@@ -158,11 +158,8 @@ app.post('/api/usuarios/:email/invitar', requiere('ADMIN'), async c => {
 app.get('/api/estado', requiere('ADMIN'), c => c.json({ correo: correoListo(c.env), robot: !!(c.env.WFM_USUARIO && c.env.WFM_CLAVE) }));
 
 // ---------- Dashboard ----------
-app.get('/api/dashboard', requiere('SUPERVISOR'), async c => {
-  const u = c.get('u');
-  const desde = c.req.query('desde') || manana(), hasta = c.req.query('hasta') || desde;
-  const zona = u.zona || c.req.query('zona') || '';
-  const r = await c.env.DB.prepare(`SELECT fecha_agenda, zona, despacho, estado_coord, retirada, estado_final, tipo_actividad
+async function resumen(env: Env, desde: string, hasta: string, zona: string) {
+  const r = await env.DB.prepare(`SELECT fecha_agenda, zona, despacho, estado_coord, retirada, estado_final, tipo_actividad
     FROM ordenes WHERE fecha_agenda BETWEEN ? AND ? AND en_wfm=1 ${zona ? 'AND zona=?' : ''}`).bind(...(zona ? [desde, hasta, zona] : [desde, hasta]))
     .all<{ fecha_agenda: string; zona: string; despacho: string | null; estado_coord: string; retirada: number; estado_final: string | null; tipo_actividad: string }>();
   const est = (o: { retirada: number; estado_coord: string }) => (o.retirada ? 'RETIRADA DE BANDEJA' : o.estado_coord);
@@ -181,8 +178,39 @@ app.get('/api/dashboard', requiere('SUPERVISOR'), async c => {
     else if (esCerrada(o.estado_final)) d.no_realizadas++;
     else d.sin_cierre++;
   }
-  return c.json({ desde, hasta, zona, total: r.results.length, porEstado, porTipo, porFecha, despachos: desp });
+  return { desde, hasta, zona, total: r.results.length, porEstado, porTipo, porFecha, despachos: desp };
+}
+app.get('/api/dashboard', requiere('SUPERVISOR'), async c => {
+  const u = c.get('u');
+  const desde = c.req.query('desde') || manana(), hasta = c.req.query('hasta') || desde;
+  return c.json(await resumen(c.env, desde, hasta, u.zona || c.req.query('zona') || ''));
 });
+
+// Monitor: estado de la descarga WFM y cifras clave (mañana y cierre de ayer)
+app.get('/api/monitor', requiere('SUPERVISOR'), async c => {
+  const u = c.get('u'), zona = u.zona || c.req.query('zona') || '';
+  const hoy = ahoraChile(), ayer = sumarDias(hoy.fecha, -1);
+  const [rob, err, man, ay] = await Promise.all([
+    c.env.DB.prepare(`SELECT * FROM cargas WHERE origen='ROBOT' AND estado='OK' ORDER BY id DESC LIMIT 1`).first(),
+    c.env.DB.prepare(`SELECT * FROM cargas WHERE estado='ERROR' ORDER BY id DESC LIMIT 1`).first(),
+    resumen(c.env, manana(), manana(), zona), resumen(c.env, ayer, ayer, zona),
+  ]);
+  const tot = (r: Awaited<ReturnType<typeof resumen>>) => Object.values(r.despachos).reduce((t, x) => {
+    for (const k of Object.keys(x) as (keyof typeof x)[]) if (typeof x[k] === 'number') (t as any)[k] = ((t as any)[k] || 0) + (x[k] as number);
+    return t;
+  }, {} as Record<string, number>);
+  const horas = [8, 10, 12, 14, 16, 18];
+  const h = Math.floor(hoy.minutos / 60);
+  const prox = horas.find(x => x > h || (x === h && hoy.minutos % 60 < 30));
+  return c.json({
+    ahora: hoy, zona, robot: !!(c.env.WFM_USUARIO && c.env.WFM_CLAVE), ultima: rob, error: err,
+    proxima: prox !== undefined ? `hoy ${String(prox).padStart(2, '0')}:00` : 'mañana 08:00',
+    manana: { fecha: manana(), ...tot(man), porEstado: man.porEstado },
+    ayer: { fecha: ayer, ...tot(ay) },
+    despachosAyer: Object.entries(ay.despachos).map(([n, x]) => ({ n, ...x, estados: undefined })),
+  });
+});
+
 app.post('/api/robot/cierre', requiere('ADMIN'), async c => {
   const { fecha } = await c.req.json<{ fecha?: string }>().catch(() => ({ fecha: undefined }));
   const f = fecha || sumarDias(ahoraChile().fecha, -1);

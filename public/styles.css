@@ -101,3 +101,10 @@ header h1{font-size:26px;border-left:1px solid #ffffff55;padding-left:14px}
 .mini{display:inline-block;height:8px;border-radius:4px;background:var(--blue2);vertical-align:middle;margin-right:6px}
 .quick button{min-height:34px;padding:5px 12px}
 .grid2{align-items:start}
+
+.ph{margin:0 0 10px;font-size:22px}
+.hb{display:grid;gap:14px}
+.hbl{display:flex;justify-content:space-between;gap:10px;font-size:13px;margin-bottom:4px}
+.hbl b{font-family:"Bebas Neue",Impact,sans-serif;font-weight:400;font-size:20px;line-height:1;white-space:nowrap}
+.hbt{display:flex;height:22px;border-radius:6px;overflow:hidden;background:var(--chip);min-width:12px}
+.hbt i{display:flex;align-items:center;justify-content:center;color:#fff;font:600 11px "Open Sans",sans-serif;font-style:normal}
