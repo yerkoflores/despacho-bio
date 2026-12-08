@@ -81,7 +81,7 @@ async function cargar() {
   $('m').innerHTML = `
   <div class="card st" style="--c:${c}"><div class="ic">${ok ? '✓' : '!'}</div><div><b>${msg}</b>
   <span>${u ? `Última: ${esc(hCL(u.fecha_hora))} · ${u.nuevas} nuevas, ${u.actualizadas} actualizadas` : ''}${errReciente ? `<br><span class="err">Error ${esc(hCL(e.fecha_hora))}: ${esc((e.detalle || '').split('\n')[0].slice(0, 140))}</span>` : ''}<br>Próxima: ${esc(d.proxima)}</span></div></div>
-  <div class="zs" role="group" aria-label="Zona">${!d.zona ? ['', 'RM', 'NORTE'].map(z => `<button data-z="${z}" aria-pressed="${z === zona}">${z || 'Todas'}</button>`).join('') : `<button aria-pressed="true">${esc(d.zona)}</button>`}</div>
+  <div class="zs" role="group" aria-label="Zona">${!d.zonaFija ? ['', 'RM', 'NORTE'].map(z => `<button data-z="${z}" aria-pressed="${z === zona}">${z || 'Todas'}</button>`).join('') : `<button aria-pressed="true">${esc(d.zonaFija)}</button>`}</div>
   <div class="card"><h2>Agenda de mañana <small>${esc(ff(M.fecha))}</small></h2><div class="g">
   ${k(M.total || 0, 'Órdenes', '', 'big')}${k(M.agendadas || 0, `Agendadas · ${pct(M.agendadas, M.total)}%`, 'var(--ok)', 'big')}${k(M.no_agendadas || 0, 'No agendadas', 'var(--warn)', 'big')}
   ${k(M.porEstado['SIN CONTACTO'] || 0, 'Sin contacto', 'var(--warn)')}${k(M.porEstado['PENDIENTE'] || 0, 'Por llamar')}${k(M.porEstado['REAGENDA'] || 0, 'Reagenda')}${k(M.porEstado['RETIRADA DE BANDEJA'] || 0, 'Retiradas de bandeja', 'var(--red)')}</div></div>

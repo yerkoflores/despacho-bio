@@ -203,7 +203,7 @@ app.get('/api/monitor', requiere('SUPERVISOR'), async c => {
   const h = Math.floor(hoy.minutos / 60);
   const prox = horas.find(x => x > h || (x === h && hoy.minutos % 60 < 30));
   return c.json({
-    ahora: hoy, zona, robot: !!(c.env.WFM_USUARIO && c.env.WFM_CLAVE), ultima: rob, error: err,
+    ahora: hoy, zona, zonaFija: u.zona || '', robot: !!(c.env.WFM_USUARIO && c.env.WFM_CLAVE), ultima: rob, error: err,
     proxima: prox !== undefined ? `hoy ${String(prox).padStart(2, '0')}:00` : 'mañana 08:00',
     manana: { fecha: manana(), ...tot(man), porEstado: man.porEstado },
     ayer: { fecha: ayer, ...tot(ay) },
