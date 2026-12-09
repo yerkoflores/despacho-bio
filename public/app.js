@@ -27,6 +27,7 @@ const VISTAS = [
 async function cargarOrdenes() {
   S.ord = await api('/ordenes?fecha=' + $('fecha').value);
   if (nivel() >= 2 && !S.desp.length) S.desp = await api('/m/despachos');
+  if (nivel() < 2) S.gest = await api('/mis-gestiones?fecha=' + $('fecha').value);
 }
 async function sync() {
   try {
@@ -55,14 +56,19 @@ function kpis(L) {
 function vBandeja() {
   const sup = nivel() >= 2;
   const L = S.ord.filter(o => (!S.fd || (S.fd === '-' ? !o.despacho : o.despacho === S.fd)) &&
-    (S.f === 'TODOS' || (S.f === 'RETIRADAS' ? o.retirada : o.estado_coord === S.f && !o.retirada)) &&
+    (S.f === 'TODOS' || o.estado_coord === S.f) &&
+    (!S.fg || (S.fg === 'GEST' ? (o.gestionada || o.retirada) : !(o.gestionada || o.retirada))) &&
     (!S.q || `${o.id_ofsc} ${o.comuna} ${o.cliente} ${o.direccion} ${o.telefono}`.toLowerCase().includes(S.q.toLowerCase())));
-  return `${kpis(S.ord)}
+  const gest = (S.gest || []).reduce((t, x) => t + x.n, 0);
+  return `${sup ? kpis(S.ord) : `<div class="kpis"><div class="kpi"><b class="big">${S.ord.length}</b><span>Por gestionar</span></div>
+  <div class="kpi"><b class="big">${gest}</b><span>Ya gestionadas</span></div>
+  ${(S.gest || []).sort((a, b) => b.n - a.n).slice(0, 4).map(x => `<div class="kpi"><b class="big">${x.n}</b><span>${esc(x.estado_coord.toLowerCase())}</span></div>`).join('')}</div>`}
   <div class="row"><h2>${sup ? 'Bandeja general' : 'Mi bandeja · ' + esc(S.me.despacho || '')}</h2>
+  ${sup ? `<select id="fg" aria-label="Gestión"><option value="">Todas</option><option value="POR" ${S.fg === 'POR' ? 'selected' : ''}>Por gestionar</option><option value="GEST" ${S.fg === 'GEST' ? 'selected' : ''}>Gestionadas</option></select>` : ''}
   ${sup ? `<select id="fd" aria-label="Despacho"><option value="">Todos los despachos</option><option value="-" ${S.fd === '-' ? 'selected' : ''}>Sin despacho</option>${S.desp.map(d => `<option ${d.nombre === S.fd ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select>` : ''}
-  <select id="f" aria-label="Estado">${['TODOS', ...S.me.estados, 'RETIRADAS'].map(e => `<option ${e === S.f ? 'selected' : ''}>${e}</option>`).join('')}</select>
+  <select id="f" aria-label="Estado">${['TODOS', ...S.me.estados].map(e => `<option ${e === S.f ? 'selected' : ''}>${e}</option>`).join('')}</select>
   <input id="q" placeholder="Buscar ID, comuna, cliente o teléfono" value="${esc(S.q)}" aria-label="Buscar" style="width:19em"></div>
-  <div class="panel scroll"><table class="stack bandeja"><thead><tr><th>ID OFSC</th><th>Comuna</th><th>Bloque</th><th>Cliente</th><th>Teléfono</th><th>Plan</th>${sup ? '<th>Despacho</th>' : ''}<th>Estado coordinación</th><th>Observaciones</th><th>Bandeja</th></tr></thead><tbody>
+  <div class="panel scroll"><table class="stack bandeja"><thead><tr><th>ID OFSC</th><th>Comuna</th><th>Bloque</th><th>Cliente</th><th>Teléfono</th><th>Plan</th>${sup ? '<th>Despacho</th>' : ''}<th>Estado coordinación</th><th>Observaciones</th>${sup ? '<th>Gestión</th>' : ''}</tr></thead><tbody>
   ${L.map(o => `<tr class="${o.en_wfm ? '' : 'wfm0'}" title="${o.en_wfm ? '' : 'Ya no aparece en WFM'}">
    <td><a href="#" data-hist="${esc(o.id_ofsc)}">${esc(o.id_ofsc)}</a>${o.tipo_carga === 'MISMO DIA' ? ' <span class="tag">Mismo día</span>' : ''}${o.tecnico ? `<span class="tec">${esc(o.tecnico)}</span>` : ''}</td>
    <td>${esc(o.comuna)}${o.aislada ? ' <span class="ais" title="Comuna aislada">⚠</span>' : ''}</td>
@@ -73,11 +79,10 @@ function vBandeja() {
    ${sup ? `<td><select data-id="${esc(o.id_ofsc)}" data-k="despacho" aria-label="Despacho"><option value="">Sin asignar</option>${S.desp.filter(d => d.zona === o.zona && d.activo).map(d => `<option ${d.nombre === o.despacho ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select></td>` : ''}
    <td><select data-id="${esc(o.id_ofsc)}" data-k="estado_coord" aria-label="Estado">${S.me.estados.map(e => `<option ${e === o.estado_coord ? 'selected' : ''}>${e}</option>`).join('')}</select></td>
    <td><input data-id="${esc(o.id_ofsc)}" data-k="observaciones" value="${esc(o.observaciones)}" placeholder="Nota de la llamada" aria-label="Observaciones"></td>
-   <td>${o.retirada ? `<span class="tag RET">Retirada · ${esc(o.motivo_retiro)}</span> <button class="btn alt" data-undo="${esc(o.id_ofsc)}">Deshacer</button>`
-     : o.tipo_carga === 'DIA SIGUIENTE' ? `<select data-ret="${esc(o.id_ofsc)}" aria-label="Retirar de bandeja"><option value="">Retirar…</option>${MOTIVOS.map(m => `<option>${m}</option>`).join('')}</select>` : ''}</td></tr>`).join('')
+   ${sup ? `<td style="white-space:nowrap">${o.gestionada || o.retirada ? `<span class="note">${o.retirada ? 'Retirada' : 'Gestionada'} ${esc(hCL(o.gestion_ts))}</span><br><button class="btn alt" data-dev="${esc(o.id_ofsc)}" ${o.despacho ? '' : 'disabled title="Sin despacho asignado"'}>Devolver</button>` : '<span class="note">Por gestionar</span>'}</td>` : ''}</tr>`).join('')
    || `<tr><td colspan="10" class="note">${S.ord.length ? 'No hay órdenes con ese filtro.' : 'No hay órdenes para esta fecha.'}</td></tr>`}
   </tbody></table></div>
-  <p class="note">Se guarda al cambiar cada campo. Las retiradas de bandeja (solo día siguiente) se suben al drive de validación Entel antes de las 19:00. Las filas atenuadas ya no aparecen en WFM.</p>`;
+  <p class="note">${sup ? 'Una orden queda gestionada cuando el despachador le pone un estado distinto de PENDIENTE y sale de su bandeja. Con Devolver vuelve a su bandeja para corregirla; queda registrado en Historial estados.' : 'Escribe primero la observación y luego elige el estado: al cambiar el estado la orden queda gestionada y sale de tu bandeja. Si te equivocaste, pide a tu supervisor que te la devuelva.'} Las filas atenuadas ya no aparecen en WFM.</p>`;
 }
 
 // ---------- Supervisión ----------
@@ -191,28 +196,30 @@ const hCLs = ts => ts ? new Date(ts.replace(' ', 'T') + 'Z').toLocaleString('es-
 async function vHistorial() {
   S.hd ??= S.me.hoy; S.hh ??= S.me.hoy;
   if (!S.desp.length) S.desp = await api('/m/despachos');
-  const p = new URLSearchParams({ desde: S.hd, hasta: S.hh, zona: S.hz || '', despacho: S.hdp || '', estado: S.hes || '', id: S.hid || '' });
+  const p = new URLSearchParams({ desde: S.hd, hasta: S.hh, zona: S.hz || '', despacho: S.hdp || '', estado: S.hes || '', id: S.hid || '', accion: S.hac || '' });
   const L = S.hist = await api('/historial?' + p);
-  const porEst = {}; for (const x of L) porEst[x.estado_nuevo] = (porEst[x.estado_nuevo] || 0) + 1;
+  const porEst = {}; for (const x of L.filter(x => x.accion !== 'DEVUELTA')) porEst[x.estado_nuevo] = (porEst[x.estado_nuevo] || 0) + 1;
   const sel = (id, lbl, ops, v) => `<select id="${id}" aria-label="${lbl}"><option value="">${lbl}</option>${ops.map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
   return `<div class="row"><h2>Historial de Estado coordinación</h2>
   <label class="note">Desde <input type="date" id="hd" value="${S.hd}"></label><label class="note">Hasta <input type="date" id="hh" value="${S.hh}"></label>
   ${S.me.zona ? '' : sel('hz', 'Todas las zonas', ['RM', 'NORTE'], S.hz)}
   ${sel('hdp', 'Todos los despachos', S.desp.map(d => d.nombre), S.hdp)}
   ${sel('hes', 'Todos los estados', S.me.estados, S.hes)}
+  <select id="hac" aria-label="Acción"><option value="">Todas las acciones</option><option value="CAMBIO_ESTADO" ${S.hac === 'CAMBIO_ESTADO' ? 'selected' : ''}>Cambios de estado</option><option value="DEVUELTA" ${S.hac === 'DEVUELTA' ? 'selected' : ''}>Devoluciones</option></select>
   <input id="hid" placeholder="ID OFSC" value="${esc(S.hid || '')}" style="width:130px">
   <button class="btn alt" id="hxls">Exportar a Excel</button></div>
-  <div class="kpis"><div class="kpi"><b class="big">${L.length}</b><span>Cambios de estado</span></div>
+  <div class="kpis"><div class="kpi"><b class="big">${L.filter(x => x.accion !== 'DEVUELTA').length}</b><span>Cambios de estado</span></div>
+  <div class="kpi"><b class="big">${L.filter(x => x.accion === 'DEVUELTA').length}</b><span>Devoluciones</span></div>
   <div class="kpi"><b class="big">${new Set(L.map(x => x.id_ofsc)).size}</b><span>Órdenes distintas</span></div>
-  ${Object.entries(porEst).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([e, v]) => `<div class="kpi"><b class="big">${v}</b><span>${esc(e.toLowerCase())}</span></div>`).join('')}</div>
-  <div class="panel scroll"><table class="stack"><thead><tr><th>Fecha y hora del cambio</th><th>ID OFSC</th><th>Fecha agenda</th><th>Zona</th><th>Despacho</th><th>Estado anterior</th><th>Estado nuevo</th><th>Cambiado por</th><th>Observaciones</th></tr></thead><tbody>
-  ${L.slice(0, 1000).map(x => `<tr><td style="white-space:nowrap">${esc(hCLs(x.ts))}</td><td><a href="#" data-hist="${esc(x.id_ofsc)}">${esc(x.id_ofsc)}</a></td><td>${esc(fmtF(x.fecha_agenda))}</td><td>${esc(x.zona)}</td><td>${esc(x.despacho)}</td><td>${x.estado_anterior ? tag(x.estado_anterior) : '<span class="note">—</span>'}</td><td>${tag(x.estado_nuevo)}</td><td>${esc(x.usuario_nombre || x.usuario)}</td><td>${esc(x.observaciones)}</td></tr>`).join('') || '<tr><td colspan="9" class="note">Sin cambios de estado en el período.</td></tr>'}
+  ${Object.entries(porEst).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([e, v]) => `<div class="kpi"><b class="big">${v}</b><span>${esc(e.toLowerCase())}</span></div>`).join('')}</div>
+  <div class="panel scroll"><table class="stack"><thead><tr><th>Fecha y hora</th><th>Acción</th><th>ID OFSC</th><th>Fecha agenda</th><th>Zona</th><th>Despacho</th><th>Estado anterior</th><th>Estado nuevo</th><th>Hecho por</th><th>Observaciones / motivo</th></tr></thead><tbody>
+  ${L.slice(0, 1000).map(x => `<tr><td style="white-space:nowrap">${esc(hCLs(x.ts))}</td><td>${x.accion === 'DEVUELTA' ? '<span class="tag RET">Devuelta al despachador</span>' : 'Cambio de estado'}</td><td><a href="#" data-hist="${esc(x.id_ofsc)}">${esc(x.id_ofsc)}</a></td><td>${esc(fmtF(x.fecha_agenda))}</td><td>${esc(x.zona)}</td><td>${esc(x.despacho)}</td><td>${x.estado_anterior ? tag(x.estado_anterior) : '<span class="note">—</span>'}</td><td>${tag(x.estado_nuevo)}</td><td>${esc(x.usuario_nombre || x.usuario)}</td><td>${esc(x.observaciones)}</td></tr>`).join('') || '<tr><td colspan="10" class="note">Sin cambios de estado en el período.</td></tr>'}
   </tbody></table>${L.length > 1000 ? `<p class="note">Se muestran los 1.000 más recientes de ${L.length}. Exporta a Excel para verlos todos.</p>` : ''}</div>
-  <p class="note">Cada vez que alguien cambia el Estado coordinación de una orden queda un registro con fecha y hora de Chile, quién lo cambió y el estado anterior. Los cambios hechos antes del 09-12-2026 aparecen sin estado anterior.</p>`;
+  <p class="note">Cada cambio de Estado coordinación y cada devolución de una orden al despachador queda registrado con fecha y hora de Chile y quién lo hizo. Los cambios hechos antes del 09-12-2026 aparecen sin estado anterior.</p>`;
 }
 function excelHistorial() {
-  const cab = ['Fecha y hora del cambio', 'ID OFSC', 'Fecha agenda', 'Zona', 'Despacho', 'Tipo de actividad', 'Comuna', 'Estado anterior', 'Estado nuevo', 'Cambiado por', 'Correo', 'Observaciones'];
-  const filas = (S.hist || []).map(x => [hCLs(x.ts), x.id_ofsc, fmtF(x.fecha_agenda), x.zona, x.despacho, x.tipo_actividad, x.comuna, x.estado_anterior || '', x.estado_nuevo, x.usuario_nombre || '', x.usuario, x.observaciones || '']);
+  const cab = ['Fecha y hora', 'Acción', 'ID OFSC', 'Fecha agenda', 'Zona', 'Despacho', 'Tipo de actividad', 'Comuna', 'Estado anterior', 'Estado nuevo', 'Cambiado por', 'Correo', 'Observaciones'];
+  const filas = (S.hist || []).map(x => [hCLs(x.ts), x.accion === 'DEVUELTA' ? 'Devuelta al despachador' : 'Cambio de estado', x.id_ofsc, fmtF(x.fecha_agenda), x.zona, x.despacho, x.tipo_actividad, x.comuna, x.estado_anterior || '', x.estado_nuevo, x.usuario_nombre || '', x.usuario, x.observaciones || '']);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([cab, ...filas]), 'HISTORIAL ESTADOS');
   XLSX.writeFile(wb, `HISTORIAL ESTADOS ${fmtF(S.hd)}${S.hd !== S.hh ? ' a ' + fmtF(S.hh) : ''}.xlsx`);
@@ -275,11 +282,19 @@ document.addEventListener('change', async e => {
     if (t.id === 'fecha') return render();
     if (t.id === 'f') { S.f = t.value; return render(); }
     if (t.id === 'fd') { S.fd = t.value; return render(); }
+    if (t.id === 'fg') { S.fg = t.value; return render(); }
     if (t.id === 'z') { S.z = t.value; return render(); }
     if (t.id === 'dd' || t.id === 'dh') { S[t.id] = t.value; if (S.dd > S.dh) S.dh = S.dd; return render(); }
     if (t.id === 'dz') { S.dz = t.value; return render(); }
-    if (['hd', 'hh', 'hz', 'hdp', 'hes', 'hid'].includes(t.id)) { S[t.id] = t.value.trim(); if (S.hd > S.hh) S.hh = S.hd; return render(); }
+    if (['hd', 'hh', 'hz', 'hdp', 'hes', 'hid', 'hac'].includes(t.id)) { S[t.id] = t.value.trim(); if (S.hd > S.hh) S.hh = S.hd; return render(); }
     if (t.id === 'file') return await subir(t.files);
+    if (t.dataset.k === 'estado_coord' && nivel() < 2) {
+      const id = t.dataset.id, obs = document.querySelector(`input[data-k="observaciones"][data-id="${CSS.escape(id)}"]`);
+      await patch(id, { estado_coord: t.value, observaciones: obs ? obs.value : undefined });
+      if (t.value !== 'PENDIENTE') { S.ord = S.ord.filter(x => x.id_ofsc !== id); S.gest = await api('/mis-gestiones?fecha=' + $('fecha').value); toast(`Orden ${id} gestionada como ${t.value}. Salió de tu bandeja.`); }
+      return render();
+    }
+    if (t.dataset.k === 'observaciones' && !S.ord.some(x => x.id_ofsc === t.dataset.id)) return;   // ya gestionada (se envió con el estado)
     if (t.dataset.k) { await patch(t.dataset.id, { [t.dataset.k]: t.value }); toast('Guardado'); if (t.dataset.k !== 'observaciones') render(); return; }
     if (t.dataset.ret && t.value) { await patch(t.dataset.ret, { retirada: true, motivo_retiro: t.value }); toast(`Orden ${t.dataset.ret} retirada de bandeja`); return render(); }
     if (t.dataset.hd) { await api('/horarios', { method: 'PUT', body: [{ despacho: t.dataset.hd, fecha: t.dataset.hf, turno: t.value || 'LIBRE' }] }); toast('Turno guardado'); }
@@ -294,6 +309,17 @@ document.addEventListener('click', async e => {
     if (t.id === 'xls') { const f = $('fecha').value; return excel(`CARGA ${fmtF(f).substring(0, 5).replace('-', '.')}.xlsx`, [['CARGA RM', S.ord.filter(o => o.zona === 'RM')], ['CARGA NORTE', S.ord.filter(o => o.zona === 'NORTE')]]); }
     if (t.id === 'drive') { const L = S.ord.filter(o => o.retirada && (!S.z || o.zona === S.z)); if (!L.length) return toast('No hay retiradas'); return excel(`RETIRADAS ${fmtF($('fecha').value)}.xlsx`, [['RETIRADAS', L]]); }
     if (t.id === 'robot') { t.disabled = true; toast('Descargando desde WFM… puede tardar 1 o 2 minutos'); const r = await api('/robot', { method: 'POST' }).finally(() => { t.disabled = false; }); toast(`Listo: ${r.nuevas} nuevas, ${r.actualizadas} actualizadas`); return render(); }
+    if (t.dataset.dev) {
+      const o = S.ord.find(x => x.id_ofsc === t.dataset.dev);
+      $('dlgc').innerHTML = `<h2 style="margin:0 0 8px">Devolver orden ${esc(t.dataset.dev)}</h2><p>Vuelve a la bandeja de <b>${esc(o?.despacho)}</b> para que la vuelva a gestionar. Su estado actual (${esc(o?.estado_coord)}) queda en el historial y la orden vuelve a PENDIENTE.</p>
+        <label class="note">Motivo de la devolución<br><input id="devm" style="width:100%" placeholder="Ej: estado mal marcado, era reagenda"></label>
+        <p style="margin-top:12px"><button class="btn" data-devok="${esc(t.dataset.dev)}">Devolver al despachador</button></p>`;
+      return $('dlg').showModal();
+    }
+    if (t.dataset.devok) {
+      const o = await api(`/ordenes/${encodeURIComponent(t.dataset.devok)}/devolver`, { method: 'POST', body: { motivo: $('devm').value } });
+      S.ord = S.ord.map(x => x.id_ofsc === o.id_ofsc ? o : x); $('dlg').close(); toast(`Orden ${o.id_ofsc} devuelta a ${o.despacho}`); return render();
+    }
     if (t.dataset.undo) { await patch(t.dataset.undo, { retirada: false }); return render(); }
     if (t.dataset.sem) { e.preventDefault(); const d = new Date((S.semana || S.me.hoy) + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + +t.dataset.sem); S.semana = d.toISOString().substring(0, 10); return render(); }
     if (t.dataset.rq) { const [a, b] = t.dataset.rq.split(',').map(Number); S.dd = sumF(a); S.dh = sumF(b); return render(); }

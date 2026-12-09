@@ -34,7 +34,7 @@ app.get('/api/ordenes', async c => {
   const fecha = c.req.query('fecha') || manana();
   let sql = 'SELECT * FROM ordenes WHERE fecha_agenda=?';
   const args: unknown[] = [fecha];
-  if (u.rol === 'DESPACHADOR') { sql += ' AND despacho=?'; args.push(u.despacho ?? '-'); }
+  if (u.rol === 'DESPACHADOR') { sql += ' AND despacho=? AND gestionada=0 AND retirada=0'; args.push(u.despacho ?? '-'); }
   else if (u.zona) { sql += ' AND zona=?'; args.push(u.zona); }
   sql += ' ORDER BY zona, despacho, comuna, bloque';
   const r = await c.env.DB.prepare(sql).bind(...args).all();
@@ -48,9 +48,16 @@ app.patch('/api/ordenes/:id', async c => {
   const o = await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(id).first<Record<string, unknown>>();
   if (!o) return c.json({ error: 'Orden no encontrada' }, 404);
   if (u.rol === 'DESPACHADOR' && o.despacho !== u.despacho) return c.json({ error: 'La orden no está en tu bandeja' }, 403);
+  if (u.rol === 'DESPACHADOR' && o.gestionada) return c.json({ error: 'Esta orden ya fue gestionada. Para corregirla, pide a tu supervisor que te la devuelva.' }, 403);
   if (u.rol === 'SUPERVISOR' && u.zona && o.zona !== u.zona) return c.json({ error: 'La orden es de otra zona' }, 403);
   const set: string[] = [], args: unknown[] = [];
-  if (typeof b.estado_coord === 'string' && ESTADOS.includes(b.estado_coord)) { set.push('estado_coord=?'); args.push(b.estado_coord); }
+  const cambiaEstado = typeof b.estado_coord === 'string' && ESTADOS.includes(b.estado_coord) && b.estado_coord !== o.estado_coord;
+  if (cambiaEstado) {
+    set.push('estado_coord=?'); args.push(b.estado_coord);
+    // Gestionada = tiene un estado distinto de PENDIENTE; sale de la bandeja del despachador
+    if (b.estado_coord === 'PENDIENTE') set.push('gestionada=0', 'gestion_ts=NULL', 'gestion_por=NULL');
+    else { set.push("gestionada=1", "gestion_ts=datetime('now')", 'gestion_por=?'); args.push(u.email); }
+  }
   if (typeof b.observaciones === 'string') { set.push('observaciones=?'); args.push(b.observaciones.substring(0, 1000)); }
   if (b.retirada !== undefined) {
     if (b.retirada && o.tipo_carga !== 'DIA SIGUIENTE') return c.json({ error: 'Solo se retiran de bandeja órdenes de día siguiente' }, 400);
@@ -63,12 +70,39 @@ app.patch('/api/ordenes/:id', async c => {
   if (!set.length) return c.json({ error: 'Nada que actualizar' }, 400);
   await c.env.DB.prepare(`UPDATE ordenes SET ${set.join(',')}, actualizado=datetime('now') WHERE id_ofsc=?`).bind(...args, id).run();
   await audit(c.env, u, 'EDITAR_ORDEN', id, b);
-  if (typeof b.estado_coord === 'string' && ESTADOS.includes(b.estado_coord) && b.estado_coord !== o.estado_coord) {
+  if (cambiaEstado) {
     await c.env.DB.prepare(`INSERT INTO cambios_estado (id_ofsc,fecha_agenda,zona,despacho,estado_anterior,estado_nuevo,usuario,observaciones)
       VALUES (?,?,?,?,?,?,?,?)`).bind(id, o.fecha_agenda ?? null, o.zona ?? null, o.despacho ?? null, o.estado_coord ?? null, b.estado_coord, u.email,
       typeof b.observaciones === 'string' ? b.observaciones.substring(0, 1000) : (o.observaciones ?? null)).run();
   }
   return c.json(await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(id).first());
+});
+
+// Devolver al despachador una orden ya gestionada (solo supervisor/admin, queda registrado)
+app.post('/api/ordenes/:id/devolver', requiere('SUPERVISOR'), async c => {
+  const u = c.get('u'), id = c.req.param('id');
+  const { motivo } = await c.req.json<{ motivo?: string }>().catch(() => ({ motivo: '' }));
+  const o = await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(id).first<Record<string, unknown>>();
+  if (!o) return c.json({ error: 'Orden no encontrada' }, 404);
+  if (u.rol === 'SUPERVISOR' && u.zona && o.zona !== u.zona) return c.json({ error: 'La orden es de otra zona' }, 403);
+  if (!o.gestionada && !o.retirada) return c.json({ error: 'La orden ya está en la bandeja del despachador' }, 400);
+  if (!o.despacho) return c.json({ error: 'La orden no tiene despacho asignado' }, 400);
+  const nota = String(motivo || '').trim().substring(0, 500);
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE ordenes SET estado_coord='PENDIENTE', gestionada=0, gestion_ts=NULL, gestion_por=NULL, retirada=0, motivo_retiro=NULL, actualizado=datetime('now') WHERE id_ofsc=?`).bind(id),
+    c.env.DB.prepare(`INSERT INTO cambios_estado (id_ofsc,fecha_agenda,zona,despacho,estado_anterior,estado_nuevo,usuario,observaciones,accion)
+      VALUES (?,?,?,?,?,'PENDIENTE',?,?,'DEVUELTA')`).bind(id, o.fecha_agenda ?? null, o.zona ?? null, o.despacho, o.estado_coord, u.email, nota || null),
+  ]);
+  await audit(c.env, u, 'DEVOLVER_ORDEN', id, { despacho: o.despacho, estado: o.estado_coord, motivo: nota });
+  return c.json(await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(id).first());
+});
+
+// Resumen de la gestión del despachador (lo que ya salió de su bandeja)
+app.get('/api/mis-gestiones', async c => {
+  const u = c.get('u'); const fecha = c.req.query('fecha') || manana();
+  const r = await c.env.DB.prepare('SELECT estado_coord, COUNT(*) n FROM ordenes WHERE fecha_agenda=? AND despacho=? AND gestionada=1 GROUP BY estado_coord')
+    .bind(fecha, u.despacho ?? '-').all();
+  return c.json(r.results);
 });
 
 app.get('/api/ordenes/:id/historial', async c => {
@@ -88,6 +122,7 @@ app.get('/api/historial', requiere('SUPERVISOR'), async c => {
   if (zona) { sql += ' AND ce.zona=?'; args.push(zona); }
   if (q.despacho) { sql += ' AND ce.despacho=?'; args.push(q.despacho); }
   if (q.estado) { sql += ' AND ce.estado_nuevo=?'; args.push(q.estado); }
+  if (q.accion) { sql += ' AND ce.accion=?'; args.push(q.accion); }
   if (q.id) { sql += ' AND ce.id_ofsc=?'; args.push(q.id.trim()); }
   sql += ' ORDER BY ce.ts DESC, ce.id DESC LIMIT 5000';
   return c.json((await c.env.DB.prepare(sql).bind(...args).all()).results);
