@@ -21,7 +21,7 @@ const nivel = () => NIVEL[S.me.rol];
 
 const VISTAS = [
   ['bandeja', 'Bandeja', 1], ['dashboard', 'Dashboard', 2], ['supervision', 'Supervisión', 2], ['cargas', 'Cargas WFM', 2],
-  ['horarios', 'Horarios', 2], ['admin', 'Administración', 3],
+  ['historial', 'Historial estados', 2], ['horarios', 'Horarios', 2], ['admin', 'Administración', 3],
 ];
 
 async function cargarOrdenes() {
@@ -157,24 +157,66 @@ async function vHorarios() {
 // ---------- Administración ----------
 const MAESTROS = {
   usuarios: { t: 'Usuarios y roles', pk: 'email', cols: [['email', 'Correo'], ['nombre', 'Nombre'], ['rol', 'Rol', ['DESPACHADOR', 'SUPERVISOR', 'ADMIN']], ['despacho', 'Despacho (si es despachador)'], ['zona', 'Zona (supervisor)', ['', 'RM', 'NORTE']], ['activo', 'Activo', ['1', '0']]] },
-  despachos: { t: 'Despachos', pk: 'nombre', cols: [['nombre', 'Nombre'], ['zona', 'Zona', ['RM', 'NORTE']], ['grupo', 'Grupo'], ['supervisor', 'Supervisor'], ['activo', 'Activo', ['1', '0']]] },
-  reglas: { t: 'Reglas de zona (comuna → grupo)', pk: 'comuna', cols: [['comuna', 'Comuna'], ['grupo', 'Grupo'], ['aislada', 'Comuna aislada', ['0', '1']]] },
+  grupos: { t: 'Grupos de reparto', pk: 'nombre', cols: [['nombre', 'Grupo'], ['zona', 'Zona', ['RM', 'NORTE']], ['por_defecto', 'Por defecto de la zona', ['0', '1']], ['descripcion', 'Descripción'], ['activo', 'Activo', ['1', '0']]] },
+  despachos: { t: 'Despachos', pk: 'nombre', cols: [['nombre', 'Nombre'], ['grupo', 'Grupo', () => S.grupos.map(g => g.nombre)], ['zona', 'Zona (la define el grupo)', null, true], ['supervisor', 'Supervisor'], ['activo', 'Activo', ['1', '0']]] },
+  reglas: { t: 'Reglas de zona (comuna → grupo)', pk: 'comuna', cols: [['comuna', 'Comuna'], ['grupo', 'Grupo', () => S.grupos.map(g => g.nombre)], ['aislada', 'Comuna aislada', ['0', '1']]] },
   turnos: { t: 'Horas de cada turno', pk: 'turno', cols: [['turno', 'Turno'], ['hora_inicio', 'Inicio'], ['hora_fin', 'Fin']] },
 };
-const campo = (c, v, id) => c[2] ? `<select id="${id}">${c[2].map(o => `<option ${String(v ?? '') === o ? 'selected' : ''}>${o}</option>`).join('')}</select>` : `<input id="${id}" value="${esc(v)}">`;
+const campo = (c, v, id) => {
+  if (c[3]) return `<span class="note">${esc(v)}</span>`;
+  let ops = typeof c[2] === 'function' ? c[2]() : c[2];
+  if (!ops) return `<input id="${id}" value="${esc(v)}">`;
+  if (v && !ops.includes(String(v))) ops = [String(v), ...ops];
+  return `<select id="${id}">${ops.map(o => `<option ${String(v ?? '') === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+};
 async function vAdmin() {
   const m = S.maestro || 'usuarios', def = MAESTROS[m];
-  const [rows, est] = await Promise.all([api('/m/' + m), api('/estado').catch(() => ({}))]);
+  const [rows, est, grupos] = await Promise.all([api('/m/' + m), api('/estado').catch(() => ({})), api('/m/grupos')]);
+  S.grupos = grupos;
+  const sinDef = ['RM', 'NORTE'].filter(z => !grupos.some(g => g.zona === z && +g.por_defecto && +g.activo));
   return `<div class="row"><h2>Administración</h2>${Object.entries(MAESTROS).map(([k, v]) => `<button class="btn ${k === m ? '' : 'alt'}" data-mae="${k}">${v.t.split(' (')[0]}</button>`).join('')}<button class="btn alt" id="aud">Auditoría</button></div>
   ${m === 'usuarios' && !est.correo ? '<div class="err">El envío de invitaciones por correo aún no está configurado. Mientras tanto, envía el enlace de la plataforma a cada persona.</div>' : ''}
+  ${sinDef.length ? `<div class="err">La zona ${sinDef.join(' y ')} no tiene grupo por defecto: las comunas sin regla de esa zona no se repartirán. Marca uno en Grupos.</div>` : ''}
   ${!est.robot ? '<div class="err">El robot WFM aún no tiene usuario y clave: la descarga automática no correrá hasta configurarlos.</div>' : ''}
   <div class="panel scroll"><h2 style="margin:0 0 8px;font-size:24px">${def.t}</h2><table class="stack"><thead><tr>${def.cols.map(c => `<th>${c[1]}</th>`).join('')}<th></th></tr></thead><tbody>
   ${rows.map((r, i) => `<tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, r[c[0]], `m${i}_${j}`)}</td>`).join('')}<td style="white-space:nowrap"><button class="btn" data-save="${i}">Guardar</button> ${m === 'usuarios' ? `<button class="btn alt" data-inv="${esc(r.email)}">Invitar</button> ` : ''}<button class="btn alt" data-del="${esc(r[def.pk])}">Borrar</button></td></tr>`).join('')}
   <tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, '', `mN_${j}`)}</td>`).join('')}<td><button class="btn" data-save="N">Agregar</button></td></tr>
   </tbody></table></div>
-  <p class="note">Grupos: RM, NORTE-IQQ-ARI, NORTE-RESTO. Las comunas del Norte sin regla van a NORTE-RESTO; las de RM se reparten entre todos los despachos RM en turno. El acceso es con la cuenta Microsoft de BIO y solo entra quien está activo aquí.</p>`;
+  <p class="note">Grupos actuales: ${grupos.map(g => `${esc(g.nombre)} (${g.zona}${+g.por_defecto ? ', por defecto' : ''}${+g.activo ? '' : ', inactivo'})`).join(' · ')}. Cada orden va al grupo de la regla de su comuna; si su comuna no tiene regla, al grupo por defecto de su zona. Para crear un grupo nuevo: agrégalo en Grupos, asígnale despachos y crea las reglas de comuna que lo alimentan. Solo entra a la plataforma quien está activo en Usuarios.</p>`;
 }
 
+
+// ---------- Historial de Estado coordinación ----------
+const hCLs = ts => ts ? new Date(ts.replace(' ', 'T') + 'Z').toLocaleString('es-CL', { timeZone: 'America/Santiago', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+async function vHistorial() {
+  S.hd ??= S.me.hoy; S.hh ??= S.me.hoy;
+  if (!S.desp.length) S.desp = await api('/m/despachos');
+  const p = new URLSearchParams({ desde: S.hd, hasta: S.hh, zona: S.hz || '', despacho: S.hdp || '', estado: S.hes || '', id: S.hid || '' });
+  const L = S.hist = await api('/historial?' + p);
+  const porEst = {}; for (const x of L) porEst[x.estado_nuevo] = (porEst[x.estado_nuevo] || 0) + 1;
+  const sel = (id, lbl, ops, v) => `<select id="${id}" aria-label="${lbl}"><option value="">${lbl}</option>${ops.map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+  return `<div class="row"><h2>Historial de Estado coordinación</h2>
+  <label class="note">Desde <input type="date" id="hd" value="${S.hd}"></label><label class="note">Hasta <input type="date" id="hh" value="${S.hh}"></label>
+  ${S.me.zona ? '' : sel('hz', 'Todas las zonas', ['RM', 'NORTE'], S.hz)}
+  ${sel('hdp', 'Todos los despachos', S.desp.map(d => d.nombre), S.hdp)}
+  ${sel('hes', 'Todos los estados', S.me.estados, S.hes)}
+  <input id="hid" placeholder="ID OFSC" value="${esc(S.hid || '')}" style="width:130px">
+  <button class="btn alt" id="hxls">Exportar a Excel</button></div>
+  <div class="kpis"><div class="kpi"><b class="big">${L.length}</b><span>Cambios de estado</span></div>
+  <div class="kpi"><b class="big">${new Set(L.map(x => x.id_ofsc)).size}</b><span>Órdenes distintas</span></div>
+  ${Object.entries(porEst).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([e, v]) => `<div class="kpi"><b class="big">${v}</b><span>${esc(e.toLowerCase())}</span></div>`).join('')}</div>
+  <div class="panel scroll"><table class="stack"><thead><tr><th>Fecha y hora del cambio</th><th>ID OFSC</th><th>Fecha agenda</th><th>Zona</th><th>Despacho</th><th>Estado anterior</th><th>Estado nuevo</th><th>Cambiado por</th><th>Observaciones</th></tr></thead><tbody>
+  ${L.slice(0, 1000).map(x => `<tr><td style="white-space:nowrap">${esc(hCLs(x.ts))}</td><td><a href="#" data-hist="${esc(x.id_ofsc)}">${esc(x.id_ofsc)}</a></td><td>${esc(fmtF(x.fecha_agenda))}</td><td>${esc(x.zona)}</td><td>${esc(x.despacho)}</td><td>${x.estado_anterior ? tag(x.estado_anterior) : '<span class="note">—</span>'}</td><td>${tag(x.estado_nuevo)}</td><td>${esc(x.usuario_nombre || x.usuario)}</td><td>${esc(x.observaciones)}</td></tr>`).join('') || '<tr><td colspan="9" class="note">Sin cambios de estado en el período.</td></tr>'}
+  </tbody></table>${L.length > 1000 ? `<p class="note">Se muestran los 1.000 más recientes de ${L.length}. Exporta a Excel para verlos todos.</p>` : ''}</div>
+  <p class="note">Cada vez que alguien cambia el Estado coordinación de una orden queda un registro con fecha y hora de Chile, quién lo cambió y el estado anterior. Los cambios hechos antes del 09-12-2026 aparecen sin estado anterior.</p>`;
+}
+function excelHistorial() {
+  const cab = ['Fecha y hora del cambio', 'ID OFSC', 'Fecha agenda', 'Zona', 'Despacho', 'Tipo de actividad', 'Comuna', 'Estado anterior', 'Estado nuevo', 'Cambiado por', 'Correo', 'Observaciones'];
+  const filas = (S.hist || []).map(x => [hCLs(x.ts), x.id_ofsc, fmtF(x.fecha_agenda), x.zona, x.despacho, x.tipo_actividad, x.comuna, x.estado_anterior || '', x.estado_nuevo, x.usuario_nombre || '', x.usuario, x.observaciones || '']);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([cab, ...filas]), 'HISTORIAL ESTADOS');
+  XLSX.writeFile(wb, `HISTORIAL ESTADOS ${fmtF(S.hd)}${S.hd !== S.hh ? ' a ' + fmtF(S.hh) : ''}.xlsx`);
+}
 
 // ---------- Dashboard ----------
 const COLOR_EST = { CONFIRMADA: 'var(--ok)', 'SIN CONTACTO': 'var(--warn)', PENDIENTE: '#7d8aa8', REAGENDA: '#3b82c4', ADELANTA: '#2aa198', RECHAZA: 'var(--red)', CANCELADA: '#a33', 'DIRECCION ERRADA': '#b05cc8', DUPLICADA: '#8a6d3b', 'SIN AGENDA': '#555', 'RETIRADA DE BANDEJA': '#CC263B' };
@@ -214,7 +256,7 @@ async function render() {
   $('tabs').innerHTML = VISTAS.filter(x => nivel() >= x[2]).map(x => `<a href="#${x[0]}" class="${x[0] === v ? 'on' : ''}">${x[1]}</a>`).join('') + (nivel() >= 2 ? '<a href="/monitor" title="Monitor para celular y escritorio">Monitor</a>' : '');
   try {
     if (v === 'bandeja' || v === 'supervision') await cargarOrdenes();
-    $('app').innerHTML = v === 'bandeja' ? vBandeja() : v === 'supervision' ? vSupervision() : v === 'dashboard' ? await vDashboard() : v === 'cargas' ? await vCargas() : v === 'horarios' ? await vHorarios() : await vAdmin();
+    $('app').innerHTML = v === 'bandeja' ? vBandeja() : v === 'supervision' ? vSupervision() : v === 'dashboard' ? await vDashboard() : v === 'cargas' ? await vCargas() : v === 'horarios' ? await vHorarios() : v === 'historial' ? await vHistorial() : await vAdmin();
   } catch (e) { $('app').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 function ruta() {
@@ -236,6 +278,7 @@ document.addEventListener('change', async e => {
     if (t.id === 'z') { S.z = t.value; return render(); }
     if (t.id === 'dd' || t.id === 'dh') { S[t.id] = t.value; if (S.dd > S.dh) S.dh = S.dd; return render(); }
     if (t.id === 'dz') { S.dz = t.value; return render(); }
+    if (['hd', 'hh', 'hz', 'hdp', 'hes', 'hid'].includes(t.id)) { S[t.id] = t.value.trim(); if (S.hd > S.hh) S.hh = S.hd; return render(); }
     if (t.id === 'file') return await subir(t.files);
     if (t.dataset.k) { await patch(t.dataset.id, { [t.dataset.k]: t.value }); toast('Guardado'); if (t.dataset.k !== 'observaciones') render(); return; }
     if (t.dataset.ret && t.value) { await patch(t.dataset.ret, { retirada: true, motivo_retiro: t.value }); toast(`Orden ${t.dataset.ret} retirada de bandeja`); return render(); }
@@ -246,6 +289,7 @@ document.addEventListener('click', async e => {
   const t = e.target.closest('button,a'); if (!t) return;
   try {
     if (t.id === 'recargar') { sync(); return render(); }
+    if (t.id === 'hxls') { if (!S.hist?.length) return toast('No hay cambios para exportar'); return excelHistorial(); }
     if (t.id === 'dist') { const r = await api('/distribuir', { method: 'POST', body: { fecha: $('fecha').value } }); toast(`${r.asignadas} órdenes repartidas`); return render(); }
     if (t.id === 'xls') { const f = $('fecha').value; return excel(`CARGA ${fmtF(f).substring(0, 5).replace('-', '.')}.xlsx`, [['CARGA RM', S.ord.filter(o => o.zona === 'RM')], ['CARGA NORTE', S.ord.filter(o => o.zona === 'NORTE')]]); }
     if (t.id === 'drive') { const L = S.ord.filter(o => o.retirada && (!S.z || o.zona === S.z)); if (!L.length) return toast('No hay retiradas'); return excel(`RETIRADAS ${fmtF($('fecha').value)}.xlsx`, [['RETIRADAS', L]]); }
@@ -257,12 +301,12 @@ document.addEventListener('click', async e => {
     if (t.dataset.mae) { S.maestro = t.dataset.mae; return render(); }
     if (t.dataset.save) {
       const m = S.maestro || 'usuarios', def = MAESTROS[m], i = t.dataset.save;
-      const row = Object.fromEntries(def.cols.map((c, j) => [c[0], $(`m${i}_${j}`).value.trim()]));
-      ['activo', 'aislada'].forEach(k => { if (k in row) row[k] = +row[k]; });
+      const row = Object.fromEntries(def.cols.filter(c => !c[3]).map(c => [c[0], $(`m${i}_${def.cols.indexOf(c)}`).value.trim()]));
+      ['activo', 'aislada', 'por_defecto'].forEach(k => { if (k in row) row[k] = +row[k]; });
       for (const k of ['comuna', 'nombre', 'despacho', 'grupo']) if (row[k] && !(m === 'usuarios' && k === 'nombre')) row[k] = row[k].toUpperCase();
       if (row.email) row.email = row.email.toLowerCase();
       const r = await api('/m/' + m, { method: 'PUT', body: row });
-      toast(r.invitacion === 'enviada' ? `Usuario creado e invitación enviada a ${row.email}` : r.invitacion ? `Usuario creado. Invitación no enviada: ${r.invitacion}` : 'Guardado'); if (m === 'despachos') S.desp = []; return render();
+      toast(r.invitacion === 'enviada' ? `Usuario creado e invitación enviada a ${row.email}` : r.invitacion ? `Usuario creado. Invitación no enviada: ${r.invitacion}` : 'Guardado'); if (m === 'despachos' || m === 'grupos') S.desp = []; return render();
     }
     if (t.dataset.inv) { await api(`/usuarios/${encodeURIComponent(t.dataset.inv)}/invitar`, { method: 'POST' }); return toast(`Invitación enviada a ${t.dataset.inv}`); }
     if (t.dataset.del) { const m = S.maestro || 'usuarios'; await api(`/m/${m}/${encodeURIComponent(t.dataset.del)}`, { method: 'DELETE' }); toast('Borrado'); return render(); }

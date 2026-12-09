@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Env } from './env';
 import { usuarioDe, type Usuario } from './auth';
 import { distribuir, ingresarCarga, manana, registrarCierre, registrarError } from './db';
-import { AGENDADA, ahoraChile, esCerrada, esFinalizada, leerEstados, leerExport, sumarDias, tocaDescarga, type Celda } from './logic';
+import { AGENDADA, ahoraChile, inicioDiaChileUTC, esCerrada, esFinalizada, leerEstados, leerExport, sumarDias, tocaDescarga, type Celda } from './logic';
 import { descargarWFM } from './robot';
 import { correoListo, enviarCorreo, htmlInvitacion } from './mail';
 
@@ -63,12 +63,34 @@ app.patch('/api/ordenes/:id', async c => {
   if (!set.length) return c.json({ error: 'Nada que actualizar' }, 400);
   await c.env.DB.prepare(`UPDATE ordenes SET ${set.join(',')}, actualizado=datetime('now') WHERE id_ofsc=?`).bind(...args, id).run();
   await audit(c.env, u, 'EDITAR_ORDEN', id, b);
+  if (typeof b.estado_coord === 'string' && ESTADOS.includes(b.estado_coord) && b.estado_coord !== o.estado_coord) {
+    await c.env.DB.prepare(`INSERT INTO cambios_estado (id_ofsc,fecha_agenda,zona,despacho,estado_anterior,estado_nuevo,usuario,observaciones)
+      VALUES (?,?,?,?,?,?,?,?)`).bind(id, o.fecha_agenda ?? null, o.zona ?? null, o.despacho ?? null, o.estado_coord ?? null, b.estado_coord, u.email,
+      typeof b.observaciones === 'string' ? b.observaciones.substring(0, 1000) : (o.observaciones ?? null)).run();
+  }
   return c.json(await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(id).first());
 });
 
 app.get('/api/ordenes/:id/historial', async c => {
   const r = await c.env.DB.prepare('SELECT ts,usuario,accion,detalle FROM auditoria WHERE id_ofsc=? ORDER BY id DESC LIMIT 50').bind(c.req.param('id')).all();
   return c.json(r.results);
+});
+
+// Historial de cambios de Estado coordinación (fecha y hora de cada cambio)
+app.get('/api/historial', requiere('SUPERVISOR'), async c => {
+  const u = c.get('u'), q = c.req.query(), hoy = ahoraChile().fecha;
+  const desde = q.desde || hoy, hasta = q.hasta || desde;
+  let sql = `SELECT ce.*, us.nombre AS usuario_nombre, o.cliente, o.comuna, o.tipo_actividad
+    FROM cambios_estado ce LEFT JOIN usuarios us ON us.email = ce.usuario LEFT JOIN ordenes o ON o.id_ofsc = ce.id_ofsc
+    WHERE ce.ts >= ? AND ce.ts < ?`;
+  const args: unknown[] = [inicioDiaChileUTC(desde), inicioDiaChileUTC(sumarDias(hasta, 1))];
+  const zona = u.zona || q.zona;
+  if (zona) { sql += ' AND ce.zona=?'; args.push(zona); }
+  if (q.despacho) { sql += ' AND ce.despacho=?'; args.push(q.despacho); }
+  if (q.estado) { sql += ' AND ce.estado_nuevo=?'; args.push(q.estado); }
+  if (q.id) { sql += ' AND ce.id_ofsc=?'; args.push(q.id.trim()); }
+  sql += ' ORDER BY ce.ts DESC, ce.id DESC LIMIT 5000';
+  return c.json((await c.env.DB.prepare(sql).bind(...args).all()).results);
 });
 
 app.post('/api/distribuir', requiere('SUPERVISOR'), async c => {
@@ -99,6 +121,7 @@ app.post('/api/robot', requiere('ADMIN'), async c => {
 
 // ---------- Maestros (admin) ----------
 const tablas = {
+  grupos: { pk: 'nombre', cols: ['nombre', 'zona', 'por_defecto', 'descripcion', 'activo'] },
   despachos: { pk: 'nombre', cols: ['nombre', 'zona', 'grupo', 'supervisor', 'activo'] },
   reglas: { tabla: 'reglas_zona', pk: 'comuna', cols: ['comuna', 'grupo', 'aislada'] },
   usuarios: { pk: 'email', cols: ['email', 'nombre', 'rol', 'despacho', 'zona', 'activo'] },
@@ -113,10 +136,23 @@ app.put('/api/m/:t', requiere('ADMIN'), async c => {
   const t = tablas[c.req.param('t')]; if (!t) return c.notFound();
   const row = await c.req.json<Record<string, unknown>>();
   if (!row[t.pk]) return c.json({ error: `Falta ${t.pk}` }, 400);
-  const vals = t.cols.map(k => (row[k] === '' ? null : row[k] ?? null));
   const tabla = t.tabla ?? c.req.param('t');
+  if (tabla === 'despachos' || tabla === 'reglas_zona') {
+    const g = await c.env.DB.prepare('SELECT zona FROM grupos WHERE nombre=?').bind(row.grupo ?? '').first<{ zona: string }>();
+    if (!g) return c.json({ error: `El grupo "${row.grupo ?? ''}" no existe. Créalo primero en Administración › Grupos.` }, 400);
+    if (tabla === 'despachos') row.zona = g.zona;   // la zona del despacho la define su grupo
+  }
+  if (tabla === 'grupos') {
+    if (!['RM', 'NORTE'].includes(String(row.zona))) return c.json({ error: 'La zona del grupo debe ser RM o NORTE' }, 400);
+    row.por_defecto = Number(row.por_defecto) ? 1 : 0; row.activo = Number(row.activo ?? 1) ? 1 : 0;
+  }
+  const vals = t.cols.map(k => (row[k] === '' ? null : row[k] ?? null));
   const existia = await c.env.DB.prepare(`SELECT 1 FROM ${tabla} WHERE ${t.pk}=?`).bind(row[t.pk]).first();
   await c.env.DB.prepare(`INSERT OR REPLACE INTO ${t.tabla ?? c.req.param('t')} (${t.cols.join(',')}) VALUES (${t.cols.map(() => '?').join(',')})`).bind(...vals).run();
+  if (tabla === 'grupos') {
+    if (row.por_defecto) await c.env.DB.prepare('UPDATE grupos SET por_defecto=0 WHERE zona=? AND nombre<>?').bind(row.zona, row.nombre).run();
+    await c.env.DB.prepare('UPDATE despachos SET zona=? WHERE grupo=?').bind(row.zona, row.nombre).run();
+  }
   await audit(c.env, c.get('u'), 'MAESTRO_' + c.req.param('t').toUpperCase(), null, row);
   let invitacion: string | undefined;
   if (tabla === 'usuarios' && !existia && Number(row.activo ?? 1) === 1) {
@@ -126,6 +162,11 @@ app.put('/api/m/:t', requiere('ADMIN'), async c => {
 });
 app.delete('/api/m/:t/:pk', requiere('ADMIN'), async c => {
   const t = tablas[c.req.param('t')]; if (!t) return c.notFound();
+  if (c.req.param('t') === 'grupos') {
+    const uso = await c.env.DB.prepare('SELECT (SELECT COUNT(*) FROM despachos WHERE grupo=?1) AS d, (SELECT COUNT(*) FROM reglas_zona WHERE grupo=?1) AS r')
+      .bind(c.req.param('pk')).first<{ d: number; r: number }>();
+    if (uso && (uso.d || uso.r)) return c.json({ error: `No se puede borrar: el grupo tiene ${uso.d} despacho(s) y ${uso.r} regla(s). Muévelos a otro grupo o desactívalo.` }, 400);
+  }
   await c.env.DB.prepare(`DELETE FROM ${t.tabla ?? c.req.param('t')} WHERE ${t.pk}=?`).bind(c.req.param('pk')).run();
   await audit(c.env, c.get('u'), 'BORRAR_' + c.req.param('t').toUpperCase(), null, { pk: c.req.param('pk') });
   return c.json({ ok: true });

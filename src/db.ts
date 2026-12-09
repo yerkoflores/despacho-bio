@@ -1,6 +1,6 @@
 // Operaciones sobre D1: ingreso de cargas WFM y reparto.
 import type { Env } from './env';
-import { ahoraChile, esCerrada, repartir, sumarDias, type Actividad, type ConfigTurno, type Despacho, type EstadoWFM, type OrdenReparto } from './logic';
+import { ahoraChile, esCerrada, repartir, sumarDias, type Actividad, type ConfigTurno, type Despacho, type EstadoWFM, type Grupo, type OrdenReparto } from './logic';
 
 const CAMPOS_WFM = ['id_externo', 'tipo_actividad', 'fecha_agenda', 'rut', 'trabajo', 'estado_wfm', 'tipo_vivienda',
   'cliente', 'direccion', 'bloque', 'plan', 'zona_trabajo', 'comuna', 'propietario_red', 'telefono', 'correo',
@@ -75,17 +75,18 @@ export async function distribuir(env: Env, fecha: string, usuario: string): Prom
   const ahora = ahoraChile();
   // El despacho trabaja HOY la agenda de mañana: los turnos que cuentan son los de hoy.
   const diaTurno = fecha > ahora.fecha ? ahora.fecha : fecha;
-  const [ord, desp, tur, cfg, reg] = await db.batch([
+  const [ord, desp, tur, cfg, reg, gru] = await db.batch([
     db.prepare('SELECT id_ofsc,zona,comuna,despacho,retirada FROM ordenes WHERE fecha_agenda=? AND en_wfm=1').bind(fecha),
     db.prepare('SELECT nombre,zona,grupo,activo FROM despachos'),
     db.prepare('SELECT despacho,turno FROM horarios WHERE fecha=?').bind(diaTurno),
     db.prepare('SELECT turno,hora_inicio,hora_fin FROM config_turnos'),
     db.prepare('SELECT comuna,grupo FROM reglas_zona'),
+    db.prepare('SELECT nombre,zona,por_defecto,activo FROM grupos'),
   ]);
   const turnos = Object.fromEntries((tur.results as { despacho: string; turno: string }[]).map(t => [t.despacho, t.turno]));
   const grupos = Object.fromEntries((reg.results as { comuna: string; grupo: string }[]).map(r => [r.comuna, r.grupo]));
   const asign = repartir(ord.results as unknown as OrdenReparto[], desp.results as unknown as Despacho[], turnos,
-    cfg.results as unknown as ConfigTurno[], grupos, ahora.minutos);
+    cfg.results as unknown as ConfigTurno[], grupos, ahora.minutos, gru.results as unknown as Grupo[]);
   if (!asign.size) return 0;
   const up = db.prepare(`UPDATE ordenes SET despacho=?, actualizado=datetime('now') WHERE id_ofsc=? AND despacho IS NULL`);
   const lote = [...asign].map(([id, d]) => up.bind(d, id));

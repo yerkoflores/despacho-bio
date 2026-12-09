@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { leerExport, aFecha, zonaDe, repartir, tocaDescarga, ahoraChile, sumarDias } from '../src/logic';
+import { leerExport, aFecha, zonaDe, repartir, tocaDescarga, ahoraChile, sumarDias, inicioDiaChileUTC, GRUPOS_BASE } from '../src/logic';
 
 const CAB = ['ID OFSC', 'ID externo', 'Tipo de actividad', 'Fecha Agendamiento', 'Bloque horario', 'Rut Cliente',
   'Estado de actividad', 'Zona de trabajo', 'Comuna', 'Nombre Cliente', 'Recurso', 'Tipo de actividad'];
@@ -95,6 +95,34 @@ describe('repartir', () => {
   it('no toca retiradas ni ya asignadas', () => {
     const r = repartir([{ ...ord('1', 'RM', 'MAIPU'), retirada: 1 }, ord('2', 'RM', 'MAIPU', 'CARLA')], despachos, turnos, config, grupos, 12 * 60);
     expect(r.size).toBe(0);
+  });
+
+  it('usa grupos creados por el administrador, también en RM', () => {
+    const g = [...GRUPOS_BASE, { nombre: 'RM-ORIENTE', zona: 'RM', por_defecto: 0 }];
+    const d = [...despachos, { nombre: 'MAYRA', zona: 'RM', grupo: 'RM-ORIENTE', activo: 1 }];
+    const r = repartir([ord('1', 'RM', 'LAS CONDES'), ord('2', 'RM', 'MAIPU')], d, { ...turnos, MAYRA: 'APERTURA' }, config,
+      { ...grupos, 'LAS CONDES': 'RM-ORIENTE' }, 12 * 60, g);
+    expect(r.get('1')).toBe('MAYRA');
+    expect(['KATHERINE', 'CARLA']).toContain(r.get('2'));
+  });
+
+  it('las comunas sin regla van al grupo por defecto de la zona', () => {
+    const g = [{ nombre: 'RM', zona: 'RM', por_defecto: 0 }, { nombre: 'RM-CENTRO', zona: 'RM', por_defecto: 1 }];
+    const d = [{ nombre: 'ANA', zona: 'RM', grupo: 'RM-CENTRO', activo: 1 }, ...despachos];
+    const r = repartir([ord('1', 'RM', 'MAIPU')], d, { ...turnos, ANA: 'APERTURA' }, config, {}, 12 * 60, g);
+    expect(r.get('1')).toBe('ANA');
+  });
+
+  it('ignora una regla que apunta a un grupo de otra zona', () => {
+    const r = repartir([ord('1', 'RM', 'IQUIQUE')], despachos, turnos, config, grupos, 12 * 60);
+    expect(['KATHERINE', 'CARLA']).toContain(r.get('1'));
+  });
+});
+
+describe('inicioDiaChileUTC', () => {
+  it('convierte medianoche de Chile a UTC según horario de verano o invierno', () => {
+    expect(inicioDiaChileUTC('2026-12-09')).toBe('2026-12-09 03:00:00');
+    expect(inicioDiaChileUTC('2026-07-01')).toBe('2026-07-01 04:00:00');
   });
 });
 

@@ -127,6 +127,11 @@ export function tocaDescarga(d = new Date(), horas = [8, 10, 12, 14, 16, 18]): b
 
 export interface Despacho { nombre: string; zona: string; grupo: string; activo: number }
 export interface OrdenReparto { id_ofsc: string; zona: string; comuna: string; despacho: string | null; retirada: number }
+export interface Grupo { nombre: string; zona: string; por_defecto: number; activo?: number }
+export const GRUPOS_BASE: Grupo[] = [
+  { nombre: 'RM', zona: 'RM', por_defecto: 1 }, { nombre: 'NORTE-RESTO', zona: 'NORTE', por_defecto: 1 },
+  { nombre: 'NORTE-IQQ-ARI', zona: 'NORTE', por_defecto: 0 },
+];
 export interface ConfigTurno { turno: string; hora_inicio: string; hora_fin: string }
 
 const aMin = (h: string) => { const [a, b] = h.split(':').map(Number); return a * 60 + (b || 0); };
@@ -141,7 +146,16 @@ const NO_TRABAJA = new Set(['LIBRE', 'VAC', 'DSO', 'LICENCIA', 'PERMISO']);
 export function repartir(
   ordenes: OrdenReparto[], despachos: Despacho[], turnosHoy: Record<string, string>,
   config: ConfigTurno[], grupoComuna: Record<string, string>, minutosAhora: number,
+  grupos: Grupo[] = GRUPOS_BASE,
 ): Map<string, string> {
+  const zonaGrupo = new Map(grupos.map(g => [g.nombre, g.zona]));
+  const defecto: Record<string, string> = { RM: 'RM', NORTE: 'NORTE-RESTO' };
+  for (const g of grupos) if (g.por_defecto && g.activo !== 0) defecto[g.zona] = g.nombre;
+  /** Grupo de la orden: la regla de su comuna si es un grupo de la misma zona; si no, el grupo por defecto de la zona. */
+  const grupoDe = (o: OrdenReparto) => {
+    const r = grupoComuna[o.comuna];
+    return r && (zonaGrupo.get(r) ?? 'NORTE') === o.zona ? r : defecto[o.zona] ?? o.zona;
+  };
   const cfg = new Map(config.map(c => [c.turno, c]));
   const activos = despachos.filter(d => d.activo);
   const carga = new Map<string, number>(activos.map(d => [d.nombre, 0]));
@@ -163,7 +177,7 @@ export function repartir(
   const res = new Map<string, string>();
   for (const o of ordenes) {
     if (o.despacho || o.retirada) continue;
-    const grupo = o.zona === 'NORTE' ? (grupoComuna[o.comuna] ?? 'NORTE-RESTO') : 'RM';
+    const grupo = grupoDe(o);
     const c = candidatos(grupo);
     if (!c.length) continue;
     c.sort((a, b) => carga.get(a.nombre)! - carga.get(b.nombre)! || prioridad(a) - prioridad(b) || a.nombre.localeCompare(b.nombre));
@@ -198,3 +212,11 @@ export function leerEstados(valores: Celda[][]): EstadoWFM[] {
 export const AGENDADA = new Set(['CONFIRMADA', 'ADELANTA']);
 export const esFinalizada = (e: string | null) => !!e && /complet/i.test(e);
 export const esCerrada = (e: string | null) => !!e && !/pendiente|iniciad|en ruta/i.test(e);
+
+/** Instante UTC ('YYYY-MM-DD HH:MM:SS') en que empieza un día en Chile; usado para filtrar timestamps guardados en UTC. */
+export function inicioDiaChileUTC(fecha: string): string {
+  const medioDia = new Date(fecha + 'T12:00:00Z');
+  const h = +new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Santiago', hour: '2-digit', hourCycle: 'h23' }).format(medioDia);
+  const offset = 12 - h;                           // horas que Chile va detrás de UTC (3 o 4)
+  return new Date(Date.parse(fecha + 'T00:00:00Z') + offset * 3600e3).toISOString().replace('T', ' ').substring(0, 19);
+}
