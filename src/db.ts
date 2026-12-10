@@ -4,7 +4,7 @@ import { ahoraChile, esCerrada, repartir, sumarDias, type Actividad, type Config
 
 const CAMPOS_WFM = ['id_externo', 'tipo_actividad', 'fecha_agenda', 'rut', 'trabajo', 'estado_wfm', 'tipo_vivienda',
   'cliente', 'direccion', 'bloque', 'plan', 'zona_trabajo', 'comuna', 'propietario_red', 'telefono', 'correo',
-  'recurso', 'tecnico', 'zona'] as const;
+  'recurso', 'tecnico', 'zona', 'lat', 'lng', 'duracion_min', 'recurso_id', 'obs_wfm'] as const;
 
 export interface ResultadoCarga { id: number; leidas: number; nuevas: number; actualizadas: number; descartadas: number; asignadas: number; fechas: string[] }
 
@@ -39,7 +39,7 @@ export async function ingresarCarga(env: Env, origen: 'ROBOT' | 'MANUAL', archiv
     ON CONFLICT(id_ofsc) DO UPDATE SET ${cols.map(c => `${c}=excluded.${c}`).join(',')},
       en_wfm=1, carga_id=excluded.carga_id, actualizado=datetime('now')`;
   const stmt = db.prepare(sql);
-  const lote: D1PreparedStatement[] = acts.map(a => stmt.bind(a.id_ofsc, ...cols.map(c => a[c] ?? ''),
+  const lote: D1PreparedStatement[] = acts.map(a => stmt.bind(a.id_ofsc, ...cols.map(c => a[c] ?? (c === 'lat' || c === 'lng' || c === 'duracion_min' ? null : '')),
     a.fecha_agenda > hoy ? 'DIA SIGUIENTE' : 'MISMO DIA', aisladas.has(a.comuna) ? 1 : 0, cargaId));
   for (let i = 0; i < lote.length; i += 50) await db.batch(lote.slice(i, i + 50));
 

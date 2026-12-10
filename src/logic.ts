@@ -9,6 +9,19 @@ export interface Actividad {
   direccion: string; bloque: string; plan: string; zona_trabajo: string; comuna: string;
   propietario_red: string; telefono: string; correo: string; recurso: string; tecnico: string;
   zona: 'RM' | 'NORTE';
+  lat?: number | null; lng?: number | null; duracion_min?: number | null; recurso_id?: string; obs_wfm?: string;
+}
+
+/** "02:04" → 124 minutos. */
+export function aMinutos(v: string): number | null {
+  const m = String(v || '').match(/^(\d{1,2}):(\d{2})/);
+  return m ? +m[1] * 60 + +m[2] : null;
+}
+/** Coordenada WFM ("-70.38807") → número si está dentro de Chile continental. */
+function coord(v: string, tipo: 'lat' | 'lng'): number | null {
+  const n = Number(String(v || '').replace(',', '.'));
+  if (!v || !Number.isFinite(n) || n === 0) return null;
+  return (tipo === 'lat' ? n <= -17 && n >= -56 : n <= -66 && n >= -76) ? n : null;
 }
 
 export interface Lectura { filas: number; descartadas: number; actividades: Actividad[] }
@@ -68,6 +81,7 @@ export function leerExport(valores: Celda[][]): Lectura {
     tm: col('Teléfono móvil'), tf: col('Teléfono fijo'),
     tc: col('Teléfono de Contacto (ej.: 56912345678)'), mail: col('Correo electrónico'),
     rec: col('Recurso', 'Tecnico asignado'),
+    cx: col('Coordenada X'), cy: col('Coordenada Y'), dur: col('Duración'), rid: col('ID de recurso'), obs: col('Observaciones'),
   };
   const g = (f: Celda[], i: number) => (i >= 0 && f[i] != null ? String(f[i]).trim() : '');
   const actividades: Actividad[] = [];
@@ -96,6 +110,8 @@ export function leerExport(valores: Celda[][]): Lectura {
       correo: g(f, C.mail), recurso,
       tecnico: recurso.toUpperCase().startsWith('BIO_') ? '' : recurso,
       zona: zonaDe(recurso, comuna),
+      lat: coord(g(f, C.cy), 'lat'), lng: coord(g(f, C.cx), 'lng'), duracion_min: aMinutos(g(f, C.dur)),
+      recurso_id: g(f, C.rid).replace(/\.0$/, ''), obs_wfm: g(f, C.obs).substring(0, 2000),
     });
   }
   return { filas, descartadas, actividades };

@@ -267,6 +267,19 @@ async function ubicarTecnico(direccion: string, comuna: string, ciudad: string) 
 
 // Vuelve a ubicar los técnicos con dirección y ciudad que aún no tienen coordenadas
 app.post('/api/tecnicos/ubicar', requiere('ADMIN'), async c => {
+  // 1) Ciudad de los técnicos que no la tienen: la más frecuente en sus órdenes WFM (por ID de recurso o nombre)
+  const sinCiudad = (await c.env.DB.prepare('SELECT nombre,recurso_id FROM tecnicos WHERE ciudad IS NULL').all<{ nombre: string; recurso_id: string | null }>()).results;
+  if (sinCiudad.length) {
+    const hist = (await c.env.DB.prepare(`SELECT recurso_id, tecnico, zona, comuna, COUNT(*) n FROM ordenes WHERE recurso_id<>'' OR tecnico<>'' GROUP BY recurso_id, tecnico, zona, comuna`).all<Record<string, any>>()).results;
+    for (const t of sinCiudad) {
+      const cnt: Record<string, number> = {};
+      for (const h of hist) if ((t.recurso_id && h.recurso_id === t.recurso_id) || norm(h.tecnico || '') === t.nombre) {
+        const ciu = ciudadDe(h.zona, h.comuna); if (ciu) cnt[ciu] = (cnt[ciu] ?? 0) + h.n;
+      }
+      const mejor = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
+      if (mejor) await c.env.DB.prepare('UPDATE tecnicos SET ciudad=? WHERE nombre=?').bind(mejor[0], t.nombre).run();
+    }
+  }
   const t = (await c.env.DB.prepare('SELECT nombre,direccion,comuna,ciudad FROM tecnicos WHERE lat IS NULL AND direccion IS NOT NULL AND ciudad IS NOT NULL AND activo=1').all<Record<string, string>>()).results;
   const fallan: string[] = [];
   for (const x of t) {

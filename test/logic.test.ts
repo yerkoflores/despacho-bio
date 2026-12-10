@@ -141,3 +141,15 @@ describe('cierre WFM', () => {
     expect(esCerrada('pendiente')).toBe(false);
   });
 });
+
+describe('leerExport: ubicación y datos extra', () => {
+  it('lee coordenadas, duración, ID de recurso y Observaciones', () => {
+    const r = leerExport([
+      ['ID OFSC', 'Fecha Agendamiento', 'Estado de actividad', 'Comuna', 'Recurso', 'Coordenada X', 'Coordenada Y', 'Duración', 'ID de recurso', 'Observaciones'],
+      ['1', '2026-12-11', 'pendiente', 'Antofagasta', 'BIO_ZN_B2C_ANTOFAGASTA', '-70.38807', '-23.6408', '02:04', '5508', 'cliente confirma'],
+      ['2', '2026-12-11', 'pendiente', 'Antofagasta', 'BIO_ZN_B2C_ANTOFAGASTA', '', '', '', '', ''],
+    ]);
+    expect(r.actividades[0]).toMatchObject({ lat: -23.6408, lng: -70.38807, duracion_min: 124, recurso_id: '5508', obs_wfm: 'cliente confirma' });
+    expect(r.actividades[1]).toMatchObject({ lat: null, lng: null, duracion_min: null });
+  });
+});
