@@ -1,5 +1,6 @@
 export interface Env {
   DB: D1Database;
+  ADJUNTOS?: R2Bucket;            // opcional: si existe, los adjuntos van a R2; si no, a D1 en partes
   ASSETS: Fetcher;
   BROWSER: Fetcher;
   ACCESS_AUD?: string;

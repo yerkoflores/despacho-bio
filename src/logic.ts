@@ -165,7 +165,7 @@ const NO_TRABAJA = new Set(['LIBRE', 'VAC', 'DSO', 'LICENCIA', 'PERMISO']);
 export function repartir(
   ordenes: OrdenReparto[], despachos: Despacho[], turnosHoy: Record<string, string>,
   config: ConfigTurno[], grupoComuna: Record<string, string>, minutosAhora: number,
-  grupos: Grupo[] = GRUPOS_BASE,
+  grupos: Grupo[] = GRUPOS_BASE, mismoDia = false,
 ): Map<string, string> {
   const zonaGrupo = new Map(grupos.map(g => [g.nombre, g.zona]));
   const defecto: Record<string, string> = { RM: 'RM', NORTE: 'NORTE-RESTO' };
@@ -194,13 +194,31 @@ export function repartir(
   };
   const prioridad = (d: Despacho) => (turnosHoy[d.nombre] === 'APERTURA' ? 0 : turnosHoy[d.nombre] === 'COMPLETO' ? 1 : 2);
 
+  /** RM: la agenda de mañana se reparte entre quienes trabajan hoy, 40 % / 40 % para apertura y 20 % para el turno de cierre (entra a las 11:00).
+   *  Las órdenes del mismo día van a quien está en turno ahora, con los mismos pesos. */
+  const candidatosRM = (grupo: string) => {
+    if (mismoDia) return candidatos(grupo);
+    const hoy = activos.filter(d => d.grupo === grupo && trabajaHoy(d));
+    return hoy.length ? hoy : candidatos(grupo);
+  };
+  const pesos = (c: Despacho[], grupo: string) => {
+    const p = new Map(c.map(d => [d.nombre, 1]));
+    if ((zonaGrupo.get(grupo) ?? '') !== 'RM') return p;
+    const cierre = c.filter(d => turnosHoy[d.nombre] === 'CIERRE'), otros = c.filter(d => turnosHoy[d.nombre] !== 'CIERRE');
+    if (!cierre.length || !otros.length) return p;
+    for (const d of cierre) p.set(d.nombre, 0.2 / cierre.length);
+    for (const d of otros) p.set(d.nombre, 0.8 / otros.length);
+    return p;
+  };
+
   const res = new Map<string, string>();
   for (const o of inst) {
     if (o.despacho || o.retirada) continue;
     const grupo = grupoDe(o);
-    const c = candidatos(grupo);
+    const c = (zonaGrupo.get(grupo) ?? '') === 'RM' ? candidatosRM(grupo) : candidatos(grupo);
     if (!c.length) continue;
-    c.sort((a, b) => carga.get(a.nombre)! - carga.get(b.nombre)! || prioridad(a) - prioridad(b) || a.nombre.localeCompare(b.nombre));
+    const p = pesos(c, grupo), r = (d: Despacho) => (carga.get(d.nombre)! + 1) / p.get(d.nombre)!;
+    c.sort((a, b) => r(a) - r(b) || prioridad(a) - prioridad(b) || a.nombre.localeCompare(b.nombre));
     const elegido = c[0].nombre;
     carga.set(elegido, carga.get(elegido)! + 1);
     res.set(o.id_ofsc, elegido);
@@ -229,7 +247,8 @@ export function leerEstados(valores: Celda[][]): EstadoWFM[] {
 }
 
 /** Clasificación para efectividad. */
-export const AGENDADA = new Set(['CONFIRMADA', 'ADELANTA']);
+/** Agendada = cualquier confirmación (WhatsApp, Dial, Llamada o la antigua CONFIRMADA) o ADELANTA. */
+export const esAgendada = (e: string | null | undefined) => !!e && (/^CONFIRMADA/.test(e) || e === 'ADELANTA');
 export const esFinalizada = (e: string | null) => !!e && /complet/i.test(e);
 export const esCerrada = (e: string | null) => !!e && !/pendiente|iniciad|en ruta/i.test(e);
 

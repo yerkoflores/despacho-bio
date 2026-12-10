@@ -147,3 +147,15 @@ header h1{font-size:26px;border-left:1px solid #ffffff55;padding-left:14px}
 .cal .dia span{font-size:12px;margin-top:4px}
 .cal .dia.on{border-color:#CC263B;box-shadow:0 0 0 2px #CC263B inset}
 .adel{white-space:nowrap;max-width:none;margin-top:3px}.adel input{font-size:12px;padding:2px 4px;width:auto}.adel.falta{color:#CC263B;font-weight:600}
+
+/* Barra superior y banda de saludo/clima unificadas */
+header{border-bottom:4px solid #CC263B}
+header .clima{flex-basis:100%;margin:0;background:none;border-radius:0;border-bottom:0;border-top:1px solid #ffffff26;padding:8px 0 2px}
+header .clima .cs{font-size:26px}
+
+.alerta{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:10px max(3vw,16px) 0;padding:10px 16px;background:#fdecee;border:2px solid #CC263B;border-radius:10px;color:#7a1020;animation:pulso 1.6s ease-in-out infinite}
+.alerta[hidden]{display:none}.alerta .ai{font-size:24px}.alerta span{flex:1;min-width:240px}
+@keyframes pulso{0%,100%{box-shadow:0 0 0 0 #CC263B55}50%{box-shadow:0 0 0 6px #CC263B22}}
+tr.mdia td{background:#fdecee}tr.mdia td:first-child{box-shadow:inset 4px 0 0 #CC263B}
+.respv img{max-width:100%;max-height:60vh;border:1px solid var(--line,#d7dce6);border-radius:8px}.respv audio{width:100%}.respv{margin:8px 0}.clip{color:#173D6B;text-decoration:none}
+.alerta .ai{flex:none;min-width:0}

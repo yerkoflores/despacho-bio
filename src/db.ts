@@ -47,6 +47,7 @@ export async function ingresarCarga(env: Env, origen: 'ROBOT' | 'MANUAL', archiv
   const pares = [...new Set(acts.map(a => `${a.fecha_agenda}|${a.zona}`))];
   for (const p of pares) {
     const [f, z] = p.split('|');
+    if (f <= hoy) continue;   // las de hoy que ya se iniciaron o cerraron no vienen como pendientes: no se marcan como desaparecidas
     await db.prepare('UPDATE ordenes SET en_wfm=0 WHERE fecha_agenda=? AND zona=? AND (carga_id IS NULL OR carga_id<>?)').bind(f, z, cargaId).run();
   }
 
@@ -87,7 +88,7 @@ export async function distribuir(env: Env, fecha: string, usuario: string): Prom
   const turnos = Object.fromEntries((tur.results as { despacho: string; turno: string }[]).map(t => [t.despacho, t.turno]));
   const grupos = Object.fromEntries((reg.results as { comuna: string; grupo: string }[]).map(r => [r.comuna, r.grupo]));
   const asign = repartir(ord.results as unknown as OrdenReparto[], desp.results as unknown as Despacho[], turnos,
-    cfg.results as unknown as ConfigTurno[], grupos, ahora.minutos, gru.results as unknown as Grupo[]);
+    cfg.results as unknown as ConfigTurno[], grupos, ahora.minutos, gru.results as unknown as Grupo[], fecha <= ahora.fecha);
   if (!asign.size) return 0;
   const up = db.prepare(`UPDATE ordenes SET despacho=?, actualizado=datetime('now') WHERE id_ofsc=? AND despacho IS NULL`);
   const lote = [...asign].map(([id, d]) => up.bind(d, id));

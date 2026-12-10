@@ -16,7 +16,9 @@ function toast(t) { const el = $('toast'); el.textContent = t; el.classList.add(
 const fail = e => toast('⚠ ' + e.message);
 const hCL = ts => ts ? new Date(ts.replace(' ', 'T') + 'Z').toLocaleString('es-CL', { timeZone: 'America/Santiago', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
 const fmtF = f => f ? f.split('-').reverse().join('-') : '';
-const tag = e => `<span class="tag ${e === 'CONFIRMADA' ? 'CONFIRMADA' : e === 'SIN CONTACTO' ? 'SIN' : ''}">${esc(e)}</span>`;
+// Opciones de estado de una orden (si tiene un estado antiguo, se muestra para no perderlo)
+const opcEstado = o => [...(S.me.estados.includes(o.estado_coord) ? [] : [o.estado_coord]), ...S.me.estados].map(e => `<option ${e === o.estado_coord ? 'selected' : ''}>${esc(e)}</option>`).join('');
+const tag = e => `<span class="tag ${/^CONFIRMADA/.test(e || '') ? 'CONFIRMADA' : e === 'SIN CONTACTO' ? 'SIN' : ''}">${esc(e)}</span>`;
 const nivel = () => NIVEL[S.me.rol];
 
 const VISTAS = [
@@ -41,7 +43,7 @@ async function sync() {
 }
 
 function kpis(L) {
-  const k = f => L.filter(f).length, act = L.filter(o => !o.retirada), conf = k(o => o.estado_coord === 'CONFIRMADA' && !o.retirada);
+  const k = f => L.filter(f).length, act = L.filter(o => !o.retirada), conf = k(o => /^CONFIRMADA/.test(o.estado_coord) && !o.retirada);
   return `<div class="kpis">
   <div class="kpi"><b class="big">${L.length}</b><span>Órdenes</span></div>
   <div class="kpi"><b class="big">${act.length ? Math.round(conf / act.length * 100) : 0}%</b><span>Confirmadas (${conf})</span></div>
@@ -58,7 +60,7 @@ function vBandeja() {
   const L = B.filter(o => (!S.fd || (S.fd === '-' ? !o.despacho : o.despacho === S.fd)) &&
     (S.f === 'TODOS' || o.estado_coord === S.f) &&
     (!S.fg || (S.fg === 'GEST' ? (o.gestionada || o.retirada) : !(o.gestionada || o.retirada))) &&
-    (!S.q || `${o.id_ofsc} ${o.comuna} ${o.cliente} ${o.rut} ${o.direccion} ${o.telefono}`.toLowerCase().includes(S.q.toLowerCase())));
+    (!S.q || `${o.id_ofsc} ${o.id_externo} ${o.comuna} ${o.cliente} ${o.rut} ${o.direccion} ${o.telefono}`.toLowerCase().includes(S.q.toLowerCase())));
   const porEst = {}; B.forEach(o => { if (o.estado_coord !== 'PENDIENTE') porEst[o.estado_coord] = (porEst[o.estado_coord] || 0) + 1; });
   return `${sup ? kpis(B) : `<div class="kpis"><div class="kpi"><b class="big">${B.length}</b><span>Instalaciones</span></div>
   <div class="kpi hl"><b class="big">${B.filter(o => o.estado_coord === 'PENDIENTE').length}</b><span>Por gestionar</span></div>
@@ -68,11 +70,12 @@ function vBandeja() {
   ${sup ? `<select id="ft" aria-label="Tipo de actividad"><option value="INST">Solo instalaciones</option><option value="TODAS" ${ft === 'TODAS' ? 'selected' : ''}>Todas las actividades</option></select>` : ''}
   ${sup ? `<select id="fg" aria-label="Gestión"><option value="">Todas</option><option value="POR" ${S.fg === 'POR' ? 'selected' : ''}>Por gestionar</option><option value="GEST" ${S.fg === 'GEST' ? 'selected' : ''}>Gestionadas</option></select>` : ''}
   ${sup ? `<select id="fd" aria-label="Despacho"><option value="">Todos los despachos</option><option value="-" ${S.fd === '-' ? 'selected' : ''}>Sin despacho</option>${S.desp.map(d => `<option ${d.nombre === S.fd ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select>` : ''}
-  <select id="f" aria-label="Estado">${['TODOS', ...S.me.estados].map(e => `<option ${e === S.f ? 'selected' : ''}>${e}</option>`).join('')}</select>
+  <select id="f" aria-label="Estado">${['TODOS', ...S.me.estados_todos].map(e => `<option ${e === S.f ? 'selected' : ''}>${e}</option>`).join('')}</select>
   <input id="q" placeholder="Buscar ID, comuna, cliente, RUT o teléfono" value="${esc(S.q)}" aria-label="Buscar" style="width:19em"></div>
-  <div class="panel scroll"><table class="stack bandeja"><thead><tr><th>ID OFSC</th><th>Comuna</th><th>Bloque</th><th>Cliente</th><th>Dirección</th><th>Teléfono</th><th>Plan</th>${sup ? '<th>Despacho</th>' : ''}<th>Estado coordinación</th><th>Observaciones</th>${sup ? '<th>Gestión</th>' : ''}</tr></thead><tbody>
-  ${L.map(o => `<tr class="${o.en_wfm ? '' : 'wfm0'}" title="${o.en_wfm ? '' : 'Ya no aparece en WFM'}">
+  <div class="panel scroll"><table class="stack bandeja"><thead><tr><th>ID OFSC</th><th>ID Externo</th><th>Comuna</th><th>Bloque</th><th>Cliente</th><th>Dirección</th><th>Teléfono</th><th>Plan</th>${sup ? '<th>Despacho</th>' : ''}<th>Estado coordinación</th><th>Observaciones</th>${sup ? '<th>Gestión</th>' : ''}</tr></thead><tbody>
+  ${L.map(o => `<tr class="${o.en_wfm ? '' : 'wfm0'}${o.tipo_carga === 'MISMO DIA' && o.fecha_agenda === S.me.hoy && o.estado_coord === 'PENDIENTE' ? ' mdia' : ''}" title="${o.en_wfm ? (o.tipo_carga === 'MISMO DIA' ? 'Cayó para hoy: gestiónala hoy' : '') : 'Ya no aparece en WFM'}">
    <td><a href="#" data-hist="${esc(o.id_ofsc)}">${esc(o.id_ofsc)}</a>${o.tipo_carga === 'MISMO DIA' ? ' <span class="tag">Mismo día</span>' : ''}${o.tecnico ? `<span class="tec">${esc(o.tecnico)}</span>` : ''}</td>
+   <td style="white-space:nowrap">${esc(o.id_externo || '')}</td>
    <td>${esc(o.comuna)}${o.aislada ? ' <span class="ais" title="Comuna aislada">⚠</span>' : ''}</td>
    <td style="white-space:nowrap">${esc((o.bloque || '').substring(0, 2))}</td>
    <td class="cli">${esc(o.cliente)}${o.rut ? `<span class="tec">${esc(o.rut)}</span>` : ''}</td>
@@ -80,17 +83,17 @@ function vBandeja() {
    <td style="white-space:nowrap">${o.telefono ? `<a href="tel:+${esc(o.telefono)}">${esc(o.telefono)}</a>` : ''}</td>
    <td>${esc(o.plan)}${o.trabajo === 'TRASLADO' ? ' <span class="tag">Traslado</span>' : ''}</td>
    ${sup ? `<td><select data-id="${esc(o.id_ofsc)}" data-k="despacho" aria-label="Despacho"><option value="">Sin asignar</option>${S.desp.filter(d => d.zona === o.zona && d.activo).map(d => `<option ${d.nombre === o.despacho ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select></td>` : ''}
-   <td><select data-id="${esc(o.id_ofsc)}" data-k="estado_coord" aria-label="Estado">${S.me.estados.map(e => `<option ${e === o.estado_coord ? 'selected' : ''}>${e}</option>`).join('')}</select>${adel(o, 'ord')}</td>
+   <td><select data-id="${esc(o.id_ofsc)}" data-k="estado_coord" aria-label="Estado">${opcEstado(o)}</select>${adel(o, 'ord')}${clip(o)}</td>
    <td><input data-id="${esc(o.id_ofsc)}" data-k="observaciones" value="${esc(o.observaciones)}" placeholder="Nota de la llamada" aria-label="Observaciones"></td>
    ${sup ? `<td style="white-space:nowrap">${o.gestionada || o.retirada ? `<span class="note">${o.retirada ? 'Retirada' : 'Gestionada'} ${esc(hCL(o.gestion_ts))}</span>${/instal/i.test(o.tipo_actividad || '') ? '' : `<br><span class="note">${esc(o.tipo_actividad)} (solo ruta)</span>`}` : `<span class="note">${/instal/i.test(o.tipo_actividad || '') ? 'Por gestionar' : esc(o.tipo_actividad) + ' (solo ruta)'}</span>`}</td>` : ''}</tr>`).join('')
-   || `<tr><td colspan="11" class="note">${B.length ? 'No hay órdenes con ese filtro.' : 'No hay órdenes para esta fecha.'}</td></tr>`}
+   || `<tr><td colspan="12" class="note">${B.length ? 'No hay órdenes con ese filtro.' : 'No hay órdenes para esta fecha.'}</td></tr>`}
   </tbody></table></div>
   <p class="note">${sup ? 'El despacho gestiona solo instalaciones; reparaciones, postventas, retiros y mantenciones no se reparten a los despachadores pero sí entran en las Rutas. Una orden queda gestionada cuando tiene un estado distinto de PENDIENTE; sigue visible y cada cambio queda en Historial estados.' : 'Aquí ves tus instalaciones. Escribe la observación y elige el estado: la orden queda gestionada pero sigue en tu bandeja, y cada cambio queda en el historial. Puedes corregirla cuando quieras.'} Las filas atenuadas ya no aparecen en WFM.</p>`;
 }
 
 // ---------- Supervisión ----------
 const COLS = [['CONFIRMADA', 'var(--ok)'], ['SIN CONTACTO', 'var(--warn)'], ['PENDIENTE', '#7d8aa8'], ['OTROS', '#9b6bd1'], ['RETIRADA', 'var(--red)']];
-const bucket = o => o.retirada ? 'RETIRADA' : ['CONFIRMADA', 'SIN CONTACTO', 'PENDIENTE'].includes(o.estado_coord) ? o.estado_coord : 'OTROS';
+const bucket = o => o.retirada ? 'RETIRADA' : /^CONFIRMADA/.test(o.estado_coord) ? 'CONFIRMADA' : ['SIN CONTACTO', 'PENDIENTE'].includes(o.estado_coord) ? o.estado_coord : 'OTROS';
 function vSupervision() {
   const L = S.ord.filter(o => !S.z || o.zona === S.z);
   const ds = S.desp.filter(d => (!S.z || d.zona === S.z) && (d.activo || L.some(o => o.despacho === d.nombre)));
@@ -156,10 +159,51 @@ async function vHorarios() {
   const N = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
   return `<div class="row"><h2>Horarios de despacho</h2>
   <button class="btn alt" data-sem="-7">← Semana anterior</button><button class="btn alt" data-sem="7">Semana siguiente →</button></div>
+  <div class="panel"><h2 class="ph">Carga masiva de horarios</h2>
+  <p class="note">1) Descarga la plantilla: trae 4 semanas desde la semana que estás viendo, con los despachos activos y los turnos ya cargados. 2) Complétala en Excel con APERTURA, CIERRE, COMPLETO, LIBRE, VAC o DSO (deja en blanco lo que no quieras cambiar). 3) Súbela: verás un resumen antes de guardar.</p>
+  <div class="row"><button class="btn alt" id="hplant" data-desde="${dias[0]}">Descargar plantilla</button>
+  <label class="btn">Cargar horarios (Excel)<input type="file" id="hfile" accept=".xlsx,.xls,.csv" hidden></label></div></div>
   <div class="panel scroll hgrid"><table><thead><tr><th>Despacho</th>${dias.map((d, i) => `<th>${N[i]} ${fmtF(d).substring(0, 5)}</th>`).join('')}</tr></thead><tbody>
   ${desp.filter(d => d.activo).map(d => `<tr><td>${esc(d.nombre)}<br><span class="note">${esc(d.grupo)}</span></td>${dias.map(f => `<td><select data-hd="${esc(d.nombre)}" data-hf="${f}" aria-label="Turno ${esc(d.nombre)} ${f}"><option value="">—</option>${TURNOS.map(x => `<option ${t[d.nombre + '|' + f] === x ? 'selected' : ''}>${x}</option>`).join('')}</select></td>`).join('')}</tr>`).join('')}
   </tbody></table></div>
-  <p class="note">El reparto usa el turno de hoy y la hora actual: antes de las 11:00 solo recibe carga la apertura; cuando entra el cierre se equilibra entre todos. Quien está LIBRE, VAC o DSO no recibe carga.</p>`;
+  <p class="note">Región Metropolitana: la agenda de mañana se reparte entre quienes trabajan hoy, 40 % y 40 % para la apertura y 20 % para el turno de cierre (entra a las 11:00). Las órdenes que caen para el mismo día van a quien está en turno en ese momento. Norte: se equilibra entre quienes están en turno. Quien está LIBRE, VAC o DSO no recibe carga.</p>`;
+}
+// ---------- Carga masiva de horarios ----------
+const sumarF = (f, n) => (d => (d.setUTCDate(d.getUTCDate() + n), d.toISOString().substring(0, 10)))(new Date(f + 'T12:00:00Z'));
+async function plantillaHorarios(desde) {
+  const dias = [...Array(28)].map((_, i) => sumarF(desde, i));
+  const h = await api(`/horarios?desde=${dias[0]}&hasta=${dias[27]}`), t = Object.fromEntries(h.map(x => [x.despacho + '|' + x.fecha, x.turno]));
+  const filas = [['Despacho', ...dias.map(fmtF)], ...S.desp.filter(d => d.activo).map(d => [d.nombre, ...dias.map(f => t[d.nombre + '|' + f] || '')])];
+  const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet(filas); ws['!cols'] = [{ wch: 34 }, ...dias.map(() => ({ wch: 11 }))];
+  XLSX.utils.book_append_sheet(wb, ws, 'HORARIOS'); XLSX.writeFile(wb, `Horarios despacho desde ${fmtF(desde)}.xlsx`);
+}
+function fechaCelda(v) {
+  if (typeof v === 'number') { const d = new Date(Math.round((v - 25569) * 864e5)); return d.toISOString().substring(0, 10); }
+  const s = String(v ?? '').trim(); let m;
+  if ((m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  if ((m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/))) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  return null;
+}
+async function leerHorarios(file) {
+  const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+  const filas = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
+  const cab = filas[0] || [], fechas = cab.map((c, i) => i ? fechaCelda(c) : null);
+  const nombres = new Map(S.desp.map(d => [d.nombre.toUpperCase(), d.nombre]));
+  const ok = [], sinDesp = new Set(), malos = new Set();
+  for (const f of filas.slice(1)) {
+    const n = String(f[0] ?? '').trim().toUpperCase(); if (!n) continue;
+    const d = nombres.get(n); if (!d) { sinDesp.add(f[0]); continue; }
+    f.forEach((v, i) => { const tv = String(v ?? '').trim().toUpperCase(); if (!i || !tv || !fechas[i]) return; if (!TURNOS.includes(tv)) { malos.add(tv); return; } ok.push({ despacho: d, fecha: fechas[i], turno: tv }); });
+  }
+  S.hcarga = ok;
+  const rango = ok.length ? `${fmtF(ok.reduce((a, x) => x.fecha < a ? x.fecha : a, ok[0].fecha))} al ${fmtF(ok.reduce((a, x) => x.fecha > a ? x.fecha : a, ok[0].fecha))}` : '';
+  $('dlgc').innerHTML = `<h2 style="margin:0 0 8px">Cargar horarios</h2>
+    <p><b>${ok.length}</b> turnos para guardar${rango ? ` (${rango})` : ''}, de ${new Set(ok.map(x => x.despacho)).size} despachos.</p>
+    ${sinDesp.size ? `<p class="err">Despachos que no existen (se ignoran): ${[...sinDesp].map(esc).join(', ')}</p>` : ''}
+    ${malos.size ? `<p class="err">Turnos no válidos (se ignoran): ${[...malos].map(esc).join(', ')}. Usa ${TURNOS.join(', ')}.</p>` : ''}
+    ${fechas.filter(Boolean).length ? '' : '<p class="err">No encontré fechas en la primera fila. Usa la plantilla.</p>'}
+    <p style="margin-top:12px"><button class="btn" id="hok" ${ok.length ? '' : 'disabled'}>Guardar ${ok.length} turnos</button></p>`;
+  $('dlg').showModal();
 }
 
 // ---------- Administración ----------
@@ -210,7 +254,7 @@ async function vHistorial() {
   <label class="note">Desde <input type="date" id="hd" value="${S.hd}"></label><label class="note">Hasta <input type="date" id="hh" value="${S.hh}"></label>
   ${S.me.zona ? '' : sel('hz', 'Todas las zonas', ['RM', 'NORTE'], S.hz)}
   ${sel('hdp', 'Todos los despachos', S.desp.map(d => d.nombre), S.hdp)}
-  ${sel('hes', 'Todos los estados', S.me.estados, S.hes)}
+  ${sel('hes', 'Todos los estados', S.me.estados_todos, S.hes)}
   <select id="hac" aria-label="Acción"><option value="">Todas las acciones</option><option value="CAMBIO_ESTADO" ${S.hac === 'CAMBIO_ESTADO' ? 'selected' : ''}>Cambios de estado</option><option value="DEVUELTA" ${S.hac === 'DEVUELTA' ? 'selected' : ''}>Devoluciones</option></select>
   <input id="hid" placeholder="ID OFSC" value="${esc(S.hid || '')}" style="width:130px">
   <button class="btn alt" id="hxls">Exportar a Excel</button></div>
@@ -339,8 +383,58 @@ function pedirAdelanto(id, src) {
 }
 async function guardarOrden(id, src, body) {
   const o = await api('/ordenes/' + encodeURIComponent(id), { method: 'PATCH', body });
-  if (src === 'fut') S.fut = S.fut.map(x => x.id_ofsc === id ? o : x); else S.ord = S.ord.map(x => x.id_ofsc === id ? o : x);
-  return o;
+  const m = L => L.map(x => x.id_ofsc === id ? { ...x, ...o } : x);
+  if (src === 'fut') S.fut = m(S.fut); else S.ord = m(S.ord);
+  return (src === 'fut' ? S.fut : S.ord).find(x => x.id_ofsc === id) || o;
+}
+
+// ---------- Respaldo de confirmación: imagen (WhatsApp) o audio (llamada) ----------
+const RESPALDO = { 'CONFIRMADA WHATSAPP': 'IMAGEN', 'CONFIRMADA LLAMADA': 'AUDIO' };
+const clip = (o, src) => o.adjuntos ? `<a href="#" class="tec clip" data-adjs="${esc(o.id_ofsc)}">📎 ${o.adjuntos} respaldo${o.adjuntos > 1 ? 's' : ''}</a>` : '';
+function pedirRespaldo(id, src, estado) {
+  const tipo = RESPALDO[estado], img = tipo === 'IMAGEN';
+  S.adelPend = id; S.resp = { id, src, estado, tipo, archivo: null };
+  $('dlgc').innerHTML = `<h2 style="margin:0 0 8px">${esc(estado)} · orden ${esc(id)}</h2>
+    <p>${img ? 'Adjunta la <b>imagen de la conversación de WhatsApp</b> con el cliente. Puedes elegir el archivo o pegar una captura con Ctrl+V.' : 'Adjunta el <b>archivo de audio de la llamada</b> con el cliente (mp3, m4a, wav, ogg…).'}</p>
+    <p><input type="file" id="respf" accept="${img ? 'image/*' : 'audio/*,.m4a,.amr,.3gp,.opus'}"></p>
+    <div id="respv" class="respv"></div>
+    <p style="margin-top:12px"><button class="btn" id="respok" disabled>Subir y confirmar</button></p>`;
+  $('dlg').showModal();
+}
+async function comprimir(file) {
+  if (!file.type.startsWith('image/') || file.type === 'image/gif' || file.size < 400 * 1024) return file;
+  try {
+    const bmp = await createImageBitmap(file), k = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
+    const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+    cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+    const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.82));
+    return blob && blob.size < file.size ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+  } catch { return file; }
+}
+async function elegirRespaldo(file) {
+  if (!S.resp || !file) return;
+  S.resp.archivo = S.resp.tipo === 'IMAGEN' ? await comprimir(file) : file;
+  const url = URL.createObjectURL(S.resp.archivo);
+  $('respv').innerHTML = S.resp.tipo === 'IMAGEN' ? `<img src="${url}" alt="Vista previa">` : `<audio controls src="${url}"></audio>`;
+  $('respv').insertAdjacentHTML('beforeend', `<p class="note">${esc(S.resp.archivo.name || 'captura')} · ${(S.resp.archivo.size / 1048576).toFixed(2)} MB</p>`);
+  $('respok').disabled = false;
+}
+async function subirRespaldo() {
+  const r = S.resp; if (!r?.archivo) return;
+  $('respok').disabled = true; $('respok').textContent = 'Subiendo…';
+  const fd = new FormData(); fd.append('tipo', r.tipo); fd.append('archivo', r.archivo, r.archivo.name || (r.tipo === 'IMAGEN' ? 'captura.png' : 'audio'));
+  const res = await fetch('/api/ordenes/' + encodeURIComponent(r.id) + '/adjuntos', { method: 'POST', body: fd });
+  const j = await res.json().catch(() => ({})); if (!res.ok) { $('respok').disabled = false; $('respok').textContent = 'Subir y confirmar'; throw new Error(j.error || 'No se pudo subir el archivo'); }
+  const sel = r.src === 'fut' ? 'fid' : 'id', obs = document.querySelector(`input[data-${r.src === 'fut' ? 'fk' : 'k'}="observaciones"][data-${sel}="${CSS.escape(r.id)}"]`);
+  const prev = (r.src === 'fut' ? S.fut : S.ord).find(x => x.id_ofsc === r.id);
+  const o = await guardarOrden(r.id, r.src, { estado_coord: r.estado, observaciones: obs ? obs.value : undefined });
+  o.adjuntos = (prev?.adjuntos || 0) + 1;
+  S.adelPend = null; S.resp = null; $('dlg').close(); toast(`Orden ${r.id}: ${r.estado} con respaldo adjunto. Quedó registrado en el historial.`); return render();
+}
+async function verRespaldos(id) {
+  const L = await api('/ordenes/' + encodeURIComponent(id) + '/adjuntos');
+  $('dlgc').innerHTML = `<h2 style="margin:0 0 8px">Respaldos de la orden ${esc(id)}</h2>` + (L.map(a => `<div class="respv"><p class="note">${a.tipo === 'IMAGEN' ? 'Imagen WhatsApp' : 'Audio llamada'} · ${esc(hCL(a.creado))} · ${esc(a.usuario)} · <a href="/api/adjuntos/${a.id}" target="_blank" rel="noopener">abrir</a></p>${a.tipo === 'IMAGEN' ? `<img src="/api/adjuntos/${a.id}" alt="Conversación">` : `<audio controls preload="none" src="/api/adjuntos/${a.id}"></audio>`}</div>`).join('') || '<p class="note">Sin respaldos.</p>');
+  $('dlg').showModal();
 }
 
 // ---------- Carga futura: adelantar actividades de los próximos días ----------
@@ -351,16 +445,17 @@ async function vFutura() {
   S.fut = await api('/futura?fecha=' + S.ffut);
   const dias = []; for (let f = r.desde; f <= r.hasta; f = (d => (d.setUTCDate(d.getUTCDate() + 1), d.toISOString().substring(0, 10)))(new Date(f + 'T12:00:00Z'))) dias.push(f);
   const porDia = Object.fromEntries(r.dias.map(d => [d.fecha, d]));
-  const L = S.fut.filter(o => (S.ff === 'TODOS' || !S.ff || o.estado_coord === S.ff) && (!S.fq || `${o.id_ofsc} ${o.comuna} ${o.cliente} ${o.rut} ${o.direccion} ${o.telefono}`.toLowerCase().includes(S.fq.toLowerCase())));
+  const L = S.fut.filter(o => (S.ff === 'TODOS' || !S.ff || o.estado_coord === S.ff) && (!S.fq || `${o.id_ofsc} ${o.id_externo} ${o.comuna} ${o.cliente} ${o.rut} ${o.direccion} ${o.telefono}`.toLowerCase().includes(S.fq.toLowerCase())));
   return `<div class="row"><h2>Carga futura</h2><input type="date" id="ffut" min="${r.desde}" max="${r.hasta}" value="${S.ffut}" aria-label="Fecha"></div>
   <p class="note">Instalaciones de los próximos días, bajadas de WFM por el robot. No entran en la Bandeja ni se reparten: sirven para adelantar actividades cuando hay poca carga. ${sup ? 'Cuando un despachador gestiona una orden, queda a su nombre.' : 'Al cambiar el estado o escribir una observación, la orden queda a tu nombre y deja de verse para los demás despachadores.'}</p>
   <div class="cal">${dias.map(f => { const d = porDia[f] || { total: 0, pendientes: 0, gestionadas: 0 }; const dt = new Date(f + 'T12:00:00Z');
     return `<button class="dia ${f === S.ffut ? 'on' : ''}" data-ffut="${f}"><small>${dt.toLocaleDateString('es-CL', { weekday: 'long', timeZone: 'UTC' })}</small><b>${dt.getUTCDate()}</b><small>${dt.toLocaleDateString('es-CL', { month: 'short', timeZone: 'UTC' }).replace('.', '')}</small><span>${d.total} inst. · ${d.gestionadas} gest.</span></button>`; }).join('')}</div>
-  <div class="row"><select id="ff" aria-label="Estado">${['TODOS', ...S.me.estados].map(e => `<option ${e === (S.ff || 'TODOS') ? 'selected' : ''}>${e}</option>`).join('')}</select>
+  <div class="row"><select id="ff" aria-label="Estado">${['TODOS', ...S.me.estados_todos].map(e => `<option ${e === (S.ff || 'TODOS') ? 'selected' : ''}>${e}</option>`).join('')}</select>
   <input id="fq" placeholder="Buscar ID, comuna, cliente, RUT o teléfono" value="${esc(S.fq || '')}" aria-label="Buscar" style="width:19em"></div>
-  <div class="panel scroll xlsw" data-xls="Carga futura"><table class="stack bandeja"><thead><tr><th>ID OFSC</th><th>Comuna</th><th>Bloque</th><th>Cliente</th><th>Dirección</th><th>Teléfono</th><th>Plan</th>${sup ? '<th>Despacho</th>' : ''}<th>Estado coordinación</th><th>Observaciones</th></tr></thead><tbody>
+  <div class="panel scroll xlsw" data-xls="Carga futura"><table class="stack bandeja"><thead><tr><th>ID OFSC</th><th>ID Externo</th><th>Comuna</th><th>Bloque</th><th>Cliente</th><th>Dirección</th><th>Teléfono</th><th>Plan</th>${sup ? '<th>Despacho</th>' : ''}<th>Estado coordinación</th><th>Observaciones</th></tr></thead><tbody>
   ${L.map(o => `<tr class="${o.en_wfm ? '' : 'wfm0'}">
    <td><a href="#" data-hist="${esc(o.id_ofsc)}">${esc(o.id_ofsc)}</a>${o.tecnico ? `<span class="tec">${esc(o.tecnico)}</span>` : ''}</td>
+   <td style="white-space:nowrap">${esc(o.id_externo || '')}</td>
    <td>${esc(o.comuna)}${o.aislada ? ' <span class="ais" title="Comuna aislada">⚠</span>' : ''}</td>
    <td style="white-space:nowrap">${esc((o.bloque || '').substring(0, 2))}</td>
    <td class="cli">${esc(o.cliente)}${o.rut ? `<span class="tec">${esc(o.rut)}</span>` : ''}</td>
@@ -368,9 +463,9 @@ async function vFutura() {
    <td style="white-space:nowrap">${o.telefono ? `<a href="tel:+${esc(o.telefono)}">${esc(o.telefono)}</a>` : ''}</td>
    <td>${esc(o.plan)}</td>
    ${sup ? `<td><select data-fid="${esc(o.id_ofsc)}" data-fk="despacho" aria-label="Despacho"><option value="">Sin asignar</option>${S.desp.filter(d => d.zona === o.zona && d.activo).map(d => `<option ${d.nombre === o.despacho ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select></td>` : ''}
-   <td><select data-fid="${esc(o.id_ofsc)}" data-fk="estado_coord" aria-label="Estado">${S.me.estados.map(e => `<option ${e === o.estado_coord ? 'selected' : ''}>${e}</option>`).join('')}</select>${adel(o, 'fut')}</td>
+   <td><select data-fid="${esc(o.id_ofsc)}" data-fk="estado_coord" aria-label="Estado">${opcEstado(o)}</select>${adel(o, 'fut')}${clip(o)}</td>
    <td><input data-fid="${esc(o.id_ofsc)}" data-fk="observaciones" value="${esc(o.observaciones)}" placeholder="Nota de la llamada" aria-label="Observaciones"></td></tr>`).join('')
-   || `<tr><td colspan="10" class="note">${S.fut.length ? 'No hay órdenes con ese filtro.' : 'No hay instalaciones descargadas para este día.'}</td></tr>`}
+   || `<tr><td colspan="11" class="note">${S.fut.length ? 'No hay órdenes con ese filtro.' : 'No hay instalaciones descargadas para este día.'}</td></tr>`}
   </tbody></table></div>`;
 }
 
@@ -429,14 +524,14 @@ function excelRutas() {
 }
 
 // ---------- Dashboard ----------
-const COLOR_EST = { CONFIRMADA: 'var(--ok)', 'SIN CONTACTO': 'var(--warn)', PENDIENTE: '#7d8aa8', REAGENDA: '#3b82c4', ADELANTA: '#2aa198', RECHAZA: 'var(--red)', CANCELADA: '#a33', 'DIRECCION ERRADA': '#b05cc8', DUPLICADA: '#8a6d3b', 'SIN AGENDA': '#555', 'RETIRADA DE BANDEJA': '#CC263B' };
+const COLOR_EST = { CONFIRMADA: 'var(--ok)', 'CONFIRMADA WHATSAPP': '#25a35a', 'CONFIRMADA DIAL': '#1e8449', 'CONFIRMADA LLAMADA': '#58b368', 'SIN CONTACTO': 'var(--warn)', PENDIENTE: '#7d8aa8', REAGENDA: '#3b82c4', ADELANTA: '#2aa198', RECHAZA: 'var(--red)', CANCELADA: '#a33', 'DIRECCION ERRADA': '#b05cc8', DUPLICADA: '#8a6d3b', 'SIN AGENDA': '#555', 'RETIRADA DE BANDEJA': '#CC263B' };
 const sumF = f => { const d = new Date(S.me.hoy + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + f); return d.toISOString().substring(0, 10); };
 const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
 async function vDashboard() {
   S.dd ??= S.me.manana; S.dh ??= S.me.manana;
   const zs = S.me.zona ? '' : `<select id="dz" aria-label="Zona"><option value="">Todas las zonas</option>${['RM', 'NORTE'].map(z => `<option ${z === S.dz ? 'selected' : ''}>${z}</option>`).join('')}</select>`;
   const d = await api(`/dashboard?desde=${S.dd}&hasta=${S.dh}&zona=${S.dz || ''}`);
-  const estados = [...S.me.estados, 'RETIRADA DE BANDEJA'];
+  const estados = [...S.me.estados_todos, 'RETIRADA DE BANDEJA'];
   const filas = Object.entries(d.despachos).sort((a, b) => b[1].total - a[1].total);
   const T = filas.reduce((t, [, x]) => { for (const k of ['total', 'agendadas', 'no_agendadas', 'finalizadas', 'fin_agendadas', 'no_realizadas', 'sin_cierre']) t[k] = (t[k] || 0) + x[k]; return t; }, {});
   const efc = v => `<span class="ef ${v >= 80 ? 'b' : v >= 60 ? 'm' : 'r'}">${v}%</span>`;
@@ -507,9 +602,21 @@ async function clima() {
   } catch { el.innerHTML = izq + '<div class="cw note">No se pudo cargar el clima.</div>'; }
 }
 
+// ---------- Alerta de órdenes que caen para HOY ----------
+async function alertas() {
+  const el = $('alerta'); if (!el || !S.me) return;
+  try {
+    const a = await api('/alertas');
+    if (!a.total) { el.hidden = true; el.innerHTML = ''; return; }
+    const det = nivel() >= 2 ? ' · ' + a.porDespacho.map(x => `${esc(x.despacho || 'Sin despacho')}: ${x.n}`).join(' · ') : '';
+    el.innerHTML = `<span class="ai">⚠</span><span><b>${a.total} ${a.total === 1 ? 'orden nueva cayó' : 'órdenes nuevas cayeron'} para HOY</b> y ${a.total === 1 ? 'está pendiente' : 'están pendientes'}. La agenda sigue abierta: ${nivel() >= 2 ? 'revisa que se gestionen hoy' : 'gestiónalas hoy'}.${det}</span><button class="btn" id="verhoy">Ver órdenes de hoy</button>`;
+    el.hidden = false;
+  } catch { /* sin alerta */ }
+}
+
 // ---------- Render y eventos ----------
 async function render() {
-  const v = S.vista;
+  const v = S.vista; alertas();
   $('tabs').innerHTML = VISTAS.filter(x => nivel() >= x[2]).map(x => `<a href="#${x[0]}" class="${x[0] === v ? 'on' : ''}">${x[1]}</a>`).join('') + (nivel() >= 2 ? '<a href="/monitor" title="Monitor para celular y escritorio">Monitor</a>' : '');
   try {
     if (v === 'bandeja' || v === 'supervision') await cargarOrdenes();
@@ -524,7 +631,7 @@ function ruta() {
 }
 async function patch(id, body) {
   const o = await api('/ordenes/' + encodeURIComponent(id), { method: 'PATCH', body });
-  S.ord = S.ord.map(x => x.id_ofsc === id ? o : x);
+  S.ord = S.ord.map(x => x.id_ofsc === id ? { ...x, ...o } : x);
 }
 
 document.addEventListener('change', async e => {
@@ -537,13 +644,15 @@ document.addEventListener('change', async e => {
     if (t.id === 'ft') { S.ft = t.value; return render(); }
     if (t.id === 'ffut') { S.ffut = t.value; return render(); }
     if (t.id === 'ff') { S.ff = t.value; return render(); }
+    if ((t.dataset.k === 'estado_coord' || t.dataset.fk === 'estado_coord') && RESPALDO[t.value]) return pedirRespaldo(t.dataset.id || t.dataset.fid, t.dataset.fid ? 'fut' : 'ord', t.value);
+    if (t.id === 'respf') return await elegirRespaldo(t.files[0]);
     if ((t.dataset.k === 'estado_coord' || t.dataset.fk === 'estado_coord') && t.value === 'ADELANTA') return pedirAdelanto(t.dataset.id || t.dataset.fid, t.dataset.fid ? 'fut' : 'ord');
     if (t.dataset.adel) { await guardarOrden(t.dataset.adel, t.dataset.src, { fecha_adelanto: t.value }); toast(`Orden ${t.dataset.adel} adelantada al ${fmtF(t.value)}`); return render(); }
     if (t.dataset.fk) {
       const id = t.dataset.fid, body = { [t.dataset.fk]: t.value };
       if (t.dataset.fk === 'estado_coord') { const obs = document.querySelector(`input[data-fk="observaciones"][data-fid="${CSS.escape(id)}"]`); if (obs) body.observaciones = obs.value; }
       const o = await api('/ordenes/' + encodeURIComponent(id), { method: 'PATCH', body });
-      S.fut = S.fut.map(x => x.id_ofsc === id ? o : x);
+      S.fut = S.fut.map(x => x.id_ofsc === id ? { ...x, ...o } : x);
       toast(t.dataset.fk === 'estado_coord' ? `Orden ${id}: ${t.value}. Quedó registrado en el historial.` : 'Guardado');
       if (t.dataset.fk !== 'observaciones') render(); return;
     }
@@ -565,13 +674,15 @@ document.addEventListener('change', async e => {
     if (t.dataset.k === 'observaciones' && !S.ord.some(x => x.id_ofsc === t.dataset.id)) return;   // ya gestionada (se envió con el estado)
     if (t.dataset.k) { await patch(t.dataset.id, { [t.dataset.k]: t.value }); toast('Guardado'); if (t.dataset.k !== 'observaciones') render(); return; }
     if (t.dataset.ret && t.value) { await patch(t.dataset.ret, { retirada: true, motivo_retiro: t.value }); toast(`Orden ${t.dataset.ret} retirada de bandeja`); return render(); }
+    if (t.id === 'hfile' && t.files[0]) { const f = t.files[0]; t.value = ''; return await leerHorarios(f); }
     if (t.dataset.hd) { await api('/horarios', { method: 'PUT', body: [{ despacho: t.dataset.hd, fecha: t.dataset.hf, turno: t.value || 'LIBRE' }] }); toast('Turno guardado'); }
   } catch (err) { fail(err); }
 });
 document.addEventListener('click', async e => {
   const t = e.target.closest('button,a'); if (!t) return;
   try {
-    if (t.id === 'recargar') { sync(); return render(); }
+    if (t.id === 'recargar') { sync(); alertas(); return render(); }
+    if (t.id === 'verhoy') { $('fecha').value = S.me.hoy; S.f = 'PENDIENTE'; S.ft = 'INST'; if (location.hash !== '#bandeja') { location.hash = '#bandeja'; return; } return render(); }
     if (t.dataset.ffut) { S.ffut = t.dataset.ffut; return render(); }
     if (t.id === 'dcalc') return await calcularDistancia();
     if (t.id === 'dlimp') { $('dids').value = ''; S.dids = ''; $('dres').innerHTML = ''; S.ruta?.remove(); return; }
@@ -591,6 +702,10 @@ document.addEventListener('click', async e => {
     if (t.id === 'xls') { const f = $('fecha').value; return excel(`CARGA ${fmtF(f).substring(0, 5).replace('-', '.')}.xlsx`, [['CARGA RM', S.ord.filter(o => o.zona === 'RM')], ['CARGA NORTE', S.ord.filter(o => o.zona === 'NORTE')]]); }
     if (t.id === 'drive') { const L = S.ord.filter(o => o.retirada && (!S.z || o.zona === S.z)); if (!L.length) return toast('No hay retiradas'); return excel(`RETIRADAS ${fmtF($('fecha').value)}.xlsx`, [['RETIRADAS', L]]); }
     if (t.id === 'robot') { t.disabled = true; toast('Descargando desde WFM… puede tardar 1 o 2 minutos'); const r = await api('/robot', { method: 'POST' }).finally(() => { t.disabled = false; }); toast(`Listo: ${r.nuevas} nuevas, ${r.actualizadas} actualizadas`); return render(); }
+    if (t.id === 'respok') return await subirRespaldo();
+    if (t.dataset.adjs) { e.preventDefault(); return await verRespaldos(t.dataset.adjs); }
+    if (t.id === 'hplant') return await plantillaHorarios(t.dataset.desde);
+    if (t.id === 'hok') { const r = await api('/horarios', { method: 'PUT', body: S.hcarga }); $('dlg').close(); toast(`${r.guardados} turnos guardados`); return render(); }
     if (t.dataset.adok) {
       const id = t.dataset.adok, src = t.dataset.src, f = $('adf').value;
       if (!f) return toast('Elige la fecha a la que se adelanta');
@@ -667,9 +782,11 @@ window.addEventListener('hashchange', ruta);
   catch (e) { $('app').innerHTML = `<div class="err">${esc(e.message)}</div>`; $('who').textContent = ''; return; }
   $('who').textContent = `${S.me.nombre} · ${S.me.rol.toLowerCase()}`;
   $('fecha').value = S.me.manana;
-  sync(); ruta(); clima(); setInterval(clima, 30 * 60 * 1000);
+  sync(); ruta(); clima(); alertas(); setInterval(clima, 30 * 60 * 1000); setInterval(alertas, 2 * 60 * 1000);
 })();
 
 // Si se cierra el cuadro de adelanto sin guardar, la fila vuelve a su estado anterior
-document.getElementById('dlg')?.addEventListener('close', () => { if (S.adelPend) { S.adelPend = null; render(); } });
+document.getElementById('dlg')?.addEventListener('close', () => { if (S.adelPend) { S.adelPend = null; S.resp = null; render(); } });
+// Pegar una captura (Ctrl+V) en el cuadro de respaldo de WhatsApp
+document.addEventListener('paste', e => { if (!S.resp || S.resp.tipo !== 'IMAGEN') return; const f = [...(e.clipboardData?.files || [])].find(x => x.type.startsWith('image/')); if (f) { e.preventDefault(); elegirRespaldo(new File([f], 'captura-whatsapp.png', { type: f.type })).catch(fail); } });
 }

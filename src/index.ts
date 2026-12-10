@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Env } from './env';
 import { despachoPorNombre, usuarioDe, type Usuario } from './auth';
 import { distribuir, ingresarCarga, manana, registrarCierre, registrarError } from './db';
-import { AGENDADA, SQL_INSTALACION, esInstalacion, ahoraChile, inicioDiaChileUTC, esCerrada, esFinalizada, leerEstados, leerExport, sumarDias, tocaDescarga, type Celda } from './logic';
+import { esAgendada, SQL_INSTALACION, esInstalacion, ahoraChile, inicioDiaChileUTC, esCerrada, esFinalizada, leerEstados, leerExport, sumarDias, tocaDescarga, type Celda } from './logic';
 import { descargarWFM } from './robot';
 import { CIUDADES, ciudadDe, km, proponerRutas, type OrdenRuta, type Tecnico } from './rutas';
 import { geocodificar, matrizViaje, recorrido } from './geo';
@@ -12,8 +12,11 @@ import { correoListo, enviarCorreo, htmlInvitacion } from './mail';
 type Ctx = { Bindings: Env; Variables: { u: Usuario } };
 const app = new Hono<Ctx>();
 
-const ESTADOS = ['PENDIENTE', 'CONFIRMADA', 'SIN CONTACTO', 'REAGENDA', 'ADELANTA', 'RECHAZA', 'CANCELADA',
+const ESTADOS = ['PENDIENTE', 'CONFIRMADA WHATSAPP', 'CONFIRMADA DIAL', 'CONFIRMADA LLAMADA', 'SIN CONTACTO', 'REAGENDA', 'ADELANTA', 'RECHAZA', 'CANCELADA',
   'DIRECCION ERRADA', 'DUPLICADA', 'SIN AGENDA'];
+// Estados que ya no se ofrecen pero pueden existir en órdenes antiguas
+const ESTADOS_ANTIGUOS = ['CONFIRMADA'];
+const RESPALDO: Record<string, 'IMAGEN' | 'AUDIO'> = { 'CONFIRMADA WHATSAPP': 'IMAGEN', 'CONFIRMADA LLAMADA': 'AUDIO' };
 const NIVEL = { DESPACHADOR: 1, SUPERVISOR: 2, ADMIN: 3 } as const;
 
 app.use('/api/*', async (c, next) => {
@@ -29,13 +32,13 @@ const requiere = (rol: keyof typeof NIVEL) => async (c: any, next: () => Promise
 const audit = (env: Env, u: Usuario, accion: string, id: string | null, detalle: unknown) =>
   env.DB.prepare('INSERT INTO auditoria (usuario,accion,id_ofsc,detalle) VALUES (?,?,?,?)').bind(u.email, accion, id, JSON.stringify(detalle)).run();
 
-app.get('/api/me', c => c.json({ ...c.get('u'), hoy: ahoraChile().fecha, manana: manana(), estados: ESTADOS }));
+app.get('/api/me', c => c.json({ ...c.get('u'), hoy: ahoraChile().fecha, manana: manana(), estados: ESTADOS, estados_todos: [...ESTADOS, ...ESTADOS_ANTIGUOS] }));
 
 // ---------- Órdenes ----------
 app.get('/api/ordenes', async c => {
   const u = c.get('u');
   const fecha = c.req.query('fecha') || manana();
-  let sql = 'SELECT * FROM ordenes WHERE fecha_agenda=?';
+  let sql = 'SELECT o.*, (SELECT COUNT(*) FROM adjuntos a WHERE a.id_ofsc=o.id_ofsc) adjuntos FROM ordenes o WHERE fecha_agenda=?';
   const args: unknown[] = [fecha];
   // El despachador ve solo instalaciones (reparaciones, postventas, retiros, etc. van igual a las rutas); las gestionadas siguen visibles
   if (u.rol === 'DESPACHADOR') { sql += ` AND despacho=? AND retirada=0 AND ${SQL_INSTALACION}`; args.push(u.despacho ?? '-'); }
@@ -58,6 +61,10 @@ app.patch('/api/ordenes/:id', async c => {
   if (u.rol === 'SUPERVISOR' && u.zona && o.zona !== u.zona) return c.json({ error: 'La orden es de otra zona' }, 403);
   const set: string[] = [], args: unknown[] = [];
   const cambiaEstado = typeof b.estado_coord === 'string' && ESTADOS.includes(b.estado_coord) && b.estado_coord !== o.estado_coord;
+  // Confirmar por WhatsApp exige imagen de la conversación; por llamada, el audio
+  const respaldo = cambiaEstado ? RESPALDO[String(b.estado_coord)] : undefined;
+  if (respaldo && !(await c.env.DB.prepare('SELECT 1 FROM adjuntos WHERE id_ofsc=? AND tipo=? LIMIT 1').bind(id, respaldo).first()))
+    return c.json({ error: respaldo === 'IMAGEN' ? 'Adjunta la imagen de la conversación de WhatsApp para confirmar' : 'Adjunta el audio de la llamada para confirmar' }, 400);
   if (cambiaEstado) {
     set.push('estado_coord=?'); args.push(b.estado_coord);
     // Gestionada = tiene un estado distinto de PENDIENTE (queda en la bandeja; cada cambio va al historial)
@@ -419,6 +426,72 @@ async function zonaUsuario(env: Env, u: Usuario) {
   if (u.rol === 'DESPACHADOR') return (await env.DB.prepare('SELECT zona FROM despachos WHERE nombre=?').bind(u.despacho ?? '-').first<{ zona: string }>())?.zona ?? '-';
   return u.zona;
 }
+// ---------- Adjuntos de confirmación (imagen WhatsApp / audio llamada) ----------
+const MAX_ADJ = { IMAGEN: 8 * 1024 * 1024, AUDIO: 25 * 1024 * 1024 };
+const EXT_AUDIO = /\.(mp3|m4a|aac|wav|ogg|oga|opus|amr|3gp|webm|mp4|wma)$/i, EXT_IMG = /\.(jpe?g|png|webp|gif|heic|heif)$/i;
+async function puedeVerOrden(env: Env, u: Usuario, o: Record<string, unknown>) {
+  if (u.rol === 'ADMIN') return true;
+  if (u.rol === 'SUPERVISOR') return !u.zona || o.zona === u.zona;
+  if (o.despacho === u.despacho) return true;
+  return !o.despacho && String(o.fecha_agenda) > manana() && o.zona === await zonaUsuario(env, u);
+}
+const b64 = (u8: Uint8Array) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
+app.post('/api/ordenes/:id/adjuntos', async c => {
+  const u = c.get('u'), id = c.req.param('id');
+  const o = await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(id).first<Record<string, unknown>>();
+  if (!o) return c.json({ error: 'Orden no encontrada' }, 404);
+  if (!(await puedeVerOrden(c.env, u, o))) return c.json({ error: 'La orden no está en tu bandeja' }, 403);
+  const form = await c.req.formData();
+  const f = form.get('archivo') as unknown as File | null, tipo = String(form.get('tipo') || '') as 'IMAGEN' | 'AUDIO';
+  if (!f || typeof f === 'string' || !f.size) return c.json({ error: 'Falta el archivo' }, 400);
+  if (tipo !== 'IMAGEN' && tipo !== 'AUDIO') return c.json({ error: 'Tipo de adjunto no válido' }, 400);
+  const mime = f.type || '', nombre = (f.name || 'archivo').substring(0, 120);
+  const okTipo = tipo === 'IMAGEN' ? (mime.startsWith('image/') || EXT_IMG.test(nombre)) : (mime.startsWith('audio/') || EXT_AUDIO.test(nombre) || mime === 'video/mp4' || mime === 'video/3gpp');
+  if (!okTipo) return c.json({ error: tipo === 'IMAGEN' ? 'El archivo debe ser una imagen' : 'El archivo debe ser un audio' }, 400);
+  if (f.size > MAX_ADJ[tipo]) return c.json({ error: `El archivo supera ${MAX_ADJ[tipo] / 1048576} MB` }, 400);
+  const datos = new Uint8Array(await f.arrayBuffer());
+  const almacen = c.env.ADJUNTOS ? 'R2' : 'D1', clave = almacen === 'R2' ? `adjuntos/${id}/${Date.now()}-${nombre.replace(/[^\w.-]+/g, '_')}` : null;
+  const a = await c.env.DB.prepare(`INSERT INTO adjuntos (id_ofsc,tipo,nombre,mime,bytes,almacen,clave,usuario) VALUES (?,?,?,?,?,?,?,?) RETURNING id`)
+    .bind(id, tipo, nombre, mime || (tipo === 'IMAGEN' ? 'image/jpeg' : 'audio/mpeg'), f.size, almacen, clave, u.email).first<{ id: number }>();
+  if (almacen === 'R2') await c.env.ADJUNTOS!.put(clave!, datos, { httpMetadata: { contentType: mime } });
+  else {
+    const PARTE = 900 * 1024, lote: D1PreparedStatement[] = [];
+    for (let i = 0, n = 0; i < datos.length; i += PARTE, n++) lote.push(c.env.DB.prepare('INSERT INTO adjuntos_partes (adjunto_id,n,datos) VALUES (?,?,?)').bind(a!.id, n, b64(datos.subarray(i, i + PARTE))));
+    for (const st of lote) await st.run();
+  }
+  await audit(c.env, u, 'ADJUNTO', id, { tipo, nombre, bytes: f.size });
+  return c.json({ id: a!.id, tipo, nombre, bytes: f.size });
+});
+app.get('/api/ordenes/:id/adjuntos', async c => {
+  const u = c.get('u'), id = c.req.param('id');
+  const o = await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(id).first<Record<string, unknown>>();
+  if (!o || !(await puedeVerOrden(c.env, u, o))) return c.json({ error: 'Orden no encontrada' }, 404);
+  return c.json((await c.env.DB.prepare('SELECT id,tipo,nombre,mime,bytes,usuario,creado FROM adjuntos WHERE id_ofsc=? ORDER BY id DESC').bind(id).all()).results);
+});
+app.get('/api/adjuntos/:aid', async c => {
+  const u = c.get('u');
+  const a = await c.env.DB.prepare('SELECT * FROM adjuntos WHERE id=?').bind(c.req.param('aid')).first<Record<string, any>>();
+  if (!a) return c.json({ error: 'No encontrado' }, 404);
+  const o = await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(a.id_ofsc).first<Record<string, unknown>>();
+  if (!o || !(await puedeVerOrden(c.env, u, o))) return c.json({ error: 'No encontrado' }, 404);
+  const h = { 'content-type': a.mime || 'application/octet-stream', 'content-disposition': `inline; filename="${String(a.nombre).replace(/"/g, '')}"`, 'cache-control': 'private, max-age=3600' };
+  if (a.almacen === 'R2') { const obj = await c.env.ADJUNTOS?.get(a.clave); return obj ? new Response(obj.body, { headers: h }) : c.json({ error: 'Archivo no disponible' }, 404); }
+  const partes = (await c.env.DB.prepare('SELECT datos FROM adjuntos_partes WHERE adjunto_id=? ORDER BY n').bind(a.id).all<{ datos: string }>()).results;
+  const trozos = partes.map(p => Uint8Array.from(atob(p.datos), ch => ch.charCodeAt(0)));
+  const out = new Uint8Array(trozos.reduce((t, x) => t + x.length, 0)); let k = 0; for (const t of trozos) { out.set(t, k); k += t.length; }
+  return new Response(out, { headers: h });
+});
+
+// Órdenes que cayeron para HOY y siguen pendientes (alerta visual para el despacho)
+app.get('/api/alertas', async c => {
+  const u = c.get('u'), hoy = ahoraChile().fecha;
+  let sql = `SELECT despacho, COUNT(*) n FROM ordenes WHERE fecha_agenda=? AND tipo_carga='MISMO DIA' AND estado_coord='PENDIENTE' AND en_wfm=1 AND retirada=0 AND ${SQL_INSTALACION}`;
+  const args: unknown[] = [hoy];
+  if (u.rol === 'DESPACHADOR') { sql += ' AND despacho=?'; args.push(u.despacho ?? '-'); }
+  else if (u.zona) { sql += ' AND zona=?'; args.push(u.zona); }
+  const r = (await c.env.DB.prepare(sql + ' GROUP BY despacho').bind(...args).all<{ despacho: string | null; n: number }>()).results;
+  return c.json({ hoy, total: r.reduce((t, x) => t + x.n, 0), porDespacho: r });
+});
 app.get('/api/futura/resumen', async c => {
   const u = c.get('u'), z = await zonaUsuario(c.env, u);
   let sql = `SELECT fecha_agenda fecha, COUNT(*) total, SUM(estado_coord='PENDIENTE') pendientes, SUM(estado_coord<>'PENDIENTE') gestionadas
@@ -432,7 +505,7 @@ app.get('/api/futura/resumen', async c => {
 app.get('/api/futura', async c => {
   const u = c.get('u'), z = await zonaUsuario(c.env, u), fecha = c.req.query('fecha') || sumarDias(manana(), 1);
   if (fecha <= manana()) return c.json({ error: 'La carga futura parte pasado mañana' }, 400);
-  let sql = `SELECT * FROM ordenes WHERE fecha_agenda=? AND retirada=0 AND ${SQL_INSTALACION}`;
+  let sql = `SELECT o.*, (SELECT COUNT(*) FROM adjuntos a WHERE a.id_ofsc=o.id_ofsc) adjuntos FROM ordenes o WHERE fecha_agenda=? AND retirada=0 AND ${SQL_INSTALACION}`;
   const args: unknown[] = [fecha];
   if (z) { sql += ' AND zona=?'; args.push(z); }
   if (u.rol === 'DESPACHADOR') { sql += ' AND (despacho IS NULL OR despacho=?)'; args.push(u.despacho ?? '-'); }
@@ -521,7 +594,7 @@ async function resumen(env: Env, desde: string, hasta: string, zona: string) {
     (porFecha[o.fecha_agenda] ??= {})[e] = (porFecha[o.fecha_agenda][e] ?? 0) + 1;
     const d = (desp[o.despacho || 'Sin despacho'] ??= { total: 0, agendadas: 0, no_agendadas: 0, finalizadas: 0, fin_agendadas: 0, no_realizadas: 0, sin_cierre: 0, estados: {} });
     d.total++; d.estados[e] = (d.estados[e] ?? 0) + 1;
-    const ag = !o.retirada && AGENDADA.has(o.estado_coord);
+    const ag = !o.retirada && esAgendada(o.estado_coord);
     if (ag) d.agendadas++; else d.no_agendadas++;
     if (esFinalizada(o.estado_final)) { d.finalizadas++; if (ag) d.fin_agendadas++; }
     else if (esCerrada(o.estado_final)) d.no_realizadas++;
@@ -577,10 +650,11 @@ app.get('/api/auditoria', requiere('ADMIN'), async c =>
 async function correrRobot(env: Env, quien: string) {
   const fecha = manana();
   try {
-    const ayer = sumarDias(ahoraChile().fecha, -1);
+    const hoy = ahoraChile().fecha, ayer = sumarDias(hoy, -1);
     const futuras = Array.from({ length: DIAS_FUTURO }, (_, i) => sumarDias(fecha, i + 1));
     // agenda de mañana + carga futura (una semana) + cierre de ayer, en una sola sesión
-    const todos = await descargarWFM(env, fecha, ...futuras, ayer);
+    // + órdenes que caen para HOY (la agenda sigue abierta): se reparten y se avisan al despacho
+    const todos = await descargarWFM(env, hoy, fecha, ...futuras, ayer);
     const archivos = todos.filter(a => a.fecha === fecha);
     let leidas = 0, desc = 0; const acts = [];
     for (const a of todos.filter(x => x.fecha !== ayer)) {
@@ -591,7 +665,7 @@ async function correrRobot(env: Env, quien: string) {
     const res = await ingresarCarga(env, 'ROBOT', archivos.length, leidas, desc, acts, quien);
     await guardarColumnas(env, archivos).catch(() => undefined);
     let cierres = 0;
-    for (const a of archivos) cierres += await registrarCierre(env, leerEstados(a.filas));
+    for (const a of todos.filter(x => x.fecha === fecha || x.fecha === hoy)) cierres += await registrarCierre(env, leerEstados(a.filas));
     // Cierre del día anterior (finalizadas / no realizadas) para medir efectividad
     for (const a of todos.filter(x => x.fecha === ayer)) cierres += await registrarCierre(env, leerEstados(a.filas));
     await env.DB.prepare('UPDATE cargas SET detalle=? WHERE id=?').bind(`Cierres WFM registrados: ${cierres}`, res.id).run();

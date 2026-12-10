@@ -74,17 +74,18 @@ describe('repartir', () => {
     expect([...r.keys()]).toEqual(['1']);
   });
 
-  it('antes de las 11 solo reparte a apertura', () => {
-    const r = repartir([ord('1', 'RM', 'MAIPU'), ord('2', 'RM', 'MAIPU')], despachos, turnos, config, grupos, 9 * 60);
-    expect([...r.values()]).toEqual(['KATHERINE', 'KATHERINE']);
+  it('RM agenda de mañana: 40 % / 40 % apertura y 20 % cierre, a cualquier hora', () => {
+    const rm = [...despachos, { nombre: 'MARIA', zona: 'RM', grupo: 'RM', activo: 1 }];
+    const t = { ...turnos, MARIA: 'APERTURA' };
+    const ordenes = Array.from({ length: 10 }, (_, i) => ord(String(i), 'RM', 'MAIPU'));
+    const r = repartir(ordenes, rm, t, config, grupos, 9 * 60);
+    const n = (x: string) => [...r.values()].filter(v => v === x).length;
+    expect([n('KATHERINE'), n('MARIA'), n('CARLA')]).toEqual([4, 4, 2]);
   });
 
-  it('desde las 11 equilibra con el cierre', () => {
-    const ordenes = [ord('1', 'RM', 'MAIPU', 'KATHERINE'), ord('2', 'RM', 'MAIPU', 'KATHERINE'), ord('3', 'RM', 'MAIPU'), ord('4', 'RM', 'MAIPU'), ord('5', 'RM', 'MAIPU')];
-    const r = repartir(ordenes, despachos, turnos, config, grupos, 12 * 60);
-    expect(r.get('3')).toBe('CARLA');
-    expect(r.get('4')).toBe('CARLA');
-    expect(r.get('5')).toBe('KATHERINE');
+  it('RM mismo día: antes de las 11 solo a quien está en turno', () => {
+    const r = repartir([ord('1', 'RM', 'MAIPU'), ord('2', 'RM', 'MAIPU')], despachos, turnos, config, grupos, 9 * 60, undefined, true);
+    expect([...r.values()]).toEqual(['KATHERINE', 'KATHERINE']);
   });
 
   it('respeta las reglas de zona del Norte', () => {
