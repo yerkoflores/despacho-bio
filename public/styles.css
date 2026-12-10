@@ -146,3 +146,4 @@ header h1{font-size:26px;border-left:1px solid #ffffff55;padding-left:14px}
 .cal .dia small{text-transform:capitalize;color:var(--mut)}
 .cal .dia span{font-size:12px;margin-top:4px}
 .cal .dia.on{border-color:#CC263B;box-shadow:0 0 0 2px #CC263B inset}
+.adel{white-space:nowrap;max-width:none;margin-top:3px}.adel input{font-size:12px;padding:2px 4px;width:auto}.adel.falta{color:#CC263B;font-weight:600}

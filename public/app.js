@@ -80,7 +80,7 @@ function vBandeja() {
    <td style="white-space:nowrap">${o.telefono ? `<a href="tel:+${esc(o.telefono)}">${esc(o.telefono)}</a>` : ''}</td>
    <td>${esc(o.plan)}${o.trabajo === 'TRASLADO' ? ' <span class="tag">Traslado</span>' : ''}</td>
    ${sup ? `<td><select data-id="${esc(o.id_ofsc)}" data-k="despacho" aria-label="Despacho"><option value="">Sin asignar</option>${S.desp.filter(d => d.zona === o.zona && d.activo).map(d => `<option ${d.nombre === o.despacho ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select></td>` : ''}
-   <td><select data-id="${esc(o.id_ofsc)}" data-k="estado_coord" aria-label="Estado">${S.me.estados.map(e => `<option ${e === o.estado_coord ? 'selected' : ''}>${e}</option>`).join('')}</select></td>
+   <td><select data-id="${esc(o.id_ofsc)}" data-k="estado_coord" aria-label="Estado">${S.me.estados.map(e => `<option ${e === o.estado_coord ? 'selected' : ''}>${e}</option>`).join('')}</select>${adel(o, 'ord')}</td>
    <td><input data-id="${esc(o.id_ofsc)}" data-k="observaciones" value="${esc(o.observaciones)}" placeholder="Nota de la llamada" aria-label="Observaciones"></td>
    ${sup ? `<td style="white-space:nowrap">${o.gestionada || o.retirada ? `<span class="note">${o.retirada ? 'Retirada' : 'Gestionada'} ${esc(hCL(o.gestion_ts))}</span>${/instal/i.test(o.tipo_actividad || '') ? '' : `<br><span class="note">${esc(o.tipo_actividad)} (solo ruta)</span>`}` : `<span class="note">${/instal/i.test(o.tipo_actividad || '') ? 'Por gestionar' : esc(o.tipo_actividad) + ' (solo ruta)'}</span>`}</td>` : ''}</tr>`).join('')
    || `<tr><td colspan="11" class="note">${B.length ? 'No hay órdenes con ese filtro.' : 'No hay órdenes para esta fecha.'}</td></tr>`}
@@ -109,7 +109,7 @@ function vSupervision() {
   <div class="leg">${COLS.map(([k, c]) => `<span><i style="background:${c}"></i>${k.toLowerCase()}</span>`).join('')}</div></div>
   <p class="note">El reparto asigna cada orden sin despacho al despacho de su grupo en turno con menos órdenes. Para reasignar una orden puntual usa la columna Despacho en Bandeja.</p>`;
 }
-const COLS_XLS = [['Tecnico asignado', o => o.tecnico || o.recurso], ['ID OFSC', 'id_ofsc'], ['ID externo', 'id_externo'], ['Tipo de actividad', 'tipo_actividad'], ['Fecha Agendamiento', o => fmtF(o.fecha_agenda).replace(/-/g, '/')], ['Rut Cliente', 'rut'], ['Trabajo Solicitado', 'trabajo'], ['Estado en WFM', 'estado_wfm'], ['Tipo de Vivienda', 'tipo_vivienda'], ['Nombre Cliente', 'cliente'], ['Dirección', 'direccion'], ['Bloque horario', 'bloque'], ['Producto/Plan contratado', 'plan'], ['Zona de Trabajo', 'zona_trabajo'], ['Comuna', 'comuna'], ['Propietario de Red', 'propietario_red'], ['ESTADO COORDINACIÓN', o => o.retirada ? 'RETIRADA DE BANDEJA' : o.estado_coord], ['Observaciones', o => [o.observaciones, o.retirada ? 'Motivo retiro: ' + o.motivo_retiro : ''].filter(Boolean).join(' - ')], ['Despacho que realiza el agendamiento', 'despacho']];
+const COLS_XLS = [['Tecnico asignado', o => o.tecnico || o.recurso], ['ID OFSC', 'id_ofsc'], ['ID externo', 'id_externo'], ['Tipo de actividad', 'tipo_actividad'], ['Fecha Agendamiento', o => fmtF(o.fecha_agenda).replace(/-/g, '/')], ['Rut Cliente', 'rut'], ['Trabajo Solicitado', 'trabajo'], ['Estado en WFM', 'estado_wfm'], ['Tipo de Vivienda', 'tipo_vivienda'], ['Nombre Cliente', 'cliente'], ['Dirección', 'direccion'], ['Bloque horario', 'bloque'], ['Producto/Plan contratado', 'plan'], ['Zona de Trabajo', 'zona_trabajo'], ['Comuna', 'comuna'], ['Propietario de Red', 'propietario_red'], ['ESTADO COORDINACIÓN', o => o.retirada ? 'RETIRADA DE BANDEJA' : o.estado_coord], ['Observaciones', o => [o.observaciones, o.retirada ? 'Motivo retiro: ' + o.motivo_retiro : ''].filter(Boolean).join(' - ')], ['Despacho que realiza el agendamiento', 'despacho'], ['Fecha adelanto', o => o.fecha_adelanto ? fmtF(o.fecha_adelanto).replace(/-/g, '/') : '']];
 const fila = o => COLS_XLS.map(([, k]) => typeof k === 'function' ? k(o) : o[k] ?? '');
 function excel(nombre, hojas) {
   const wb = XLSX.utils.book_new();
@@ -219,13 +219,13 @@ async function vHistorial() {
   <div class="kpi"><b class="big">${new Set(L.map(x => x.id_ofsc)).size}</b><span>Órdenes distintas</span></div>
   ${Object.entries(porEst).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([e, v]) => `<div class="kpi"><b class="big">${v}</b><span>${esc(e.toLowerCase())}</span></div>`).join('')}</div>
   <div class="panel scroll"><table class="stack"><thead><tr><th>Fecha y hora</th><th>Acción</th><th>ID OFSC</th><th>Fecha agenda</th><th>Zona</th><th>Despacho</th><th>Estado anterior</th><th>Estado nuevo</th><th>Hecho por</th><th>Observaciones / motivo</th></tr></thead><tbody>
-  ${L.slice(0, 1000).map(x => `<tr><td style="white-space:nowrap">${esc(hCLs(x.ts))}</td><td>${x.accion === 'DEVUELTA' ? '<span class="tag RET">Devuelta al despachador</span>' : 'Cambio de estado'}</td><td><a href="#" data-hist="${esc(x.id_ofsc)}">${esc(x.id_ofsc)}</a></td><td>${esc(fmtF(x.fecha_agenda))}</td><td>${esc(x.zona)}</td><td>${esc(x.despacho)}</td><td>${x.estado_anterior ? tag(x.estado_anterior) : '<span class="note">—</span>'}</td><td>${tag(x.estado_nuevo)}</td><td>${esc(x.usuario_nombre || x.usuario)}</td><td>${esc(x.observaciones)}</td></tr>`).join('') || '<tr><td colspan="10" class="note">Sin cambios de estado en el período.</td></tr>'}
+  ${L.slice(0, 1000).map(x => `<tr><td style="white-space:nowrap">${esc(hCLs(x.ts))}</td><td>${x.accion === 'DEVUELTA' ? '<span class="tag RET">Devuelta al despachador</span>' : 'Cambio de estado'}</td><td><a href="#" data-hist="${esc(x.id_ofsc)}">${esc(x.id_ofsc)}</a></td><td>${esc(fmtF(x.fecha_agenda))}</td><td>${esc(x.zona)}</td><td>${esc(x.despacho)}</td><td>${x.estado_anterior ? tag(x.estado_anterior) : '<span class="note">—</span>'}</td><td>${tag(x.estado_nuevo)}${x.fecha_adelanto ? `<span class="tec">al ${esc(fmtF(x.fecha_adelanto))}</span>` : ''}</td><td>${esc(x.usuario_nombre || x.usuario)}</td><td>${esc(x.observaciones)}</td></tr>`).join('') || '<tr><td colspan="10" class="note">Sin cambios de estado en el período.</td></tr>'}
   </tbody></table>${L.length > 1000 ? `<p class="note">Se muestran los 1.000 más recientes de ${L.length}. Exporta a Excel para verlos todos.</p>` : ''}</div>
   <p class="note">Cada cambio de Estado coordinación y cada devolución de una orden al despachador queda registrado con fecha y hora de Chile y quién lo hizo. Los cambios hechos antes del 09-12-2026 aparecen sin estado anterior.</p>`;
 }
 function excelHistorial() {
-  const cab = ['Fecha y hora', 'Acción', 'ID OFSC', 'Fecha agenda', 'Zona', 'Despacho', 'Tipo de actividad', 'Comuna', 'Estado anterior', 'Estado nuevo', 'Cambiado por', 'Correo', 'Observaciones'];
-  const filas = (S.hist || []).map(x => [hCLs(x.ts), x.accion === 'DEVUELTA' ? 'Devuelta al despachador' : 'Cambio de estado', x.id_ofsc, fmtF(x.fecha_agenda), x.zona, x.despacho, x.tipo_actividad, x.comuna, x.estado_anterior || '', x.estado_nuevo, x.usuario_nombre || '', x.usuario, x.observaciones || '']);
+  const cab = ['Fecha y hora', 'Acción', 'ID OFSC', 'Fecha agenda', 'Zona', 'Despacho', 'Tipo de actividad', 'Comuna', 'Estado anterior', 'Estado nuevo', 'Adelantada al', 'Cambiado por', 'Correo', 'Observaciones'];
+  const filas = (S.hist || []).map(x => [hCLs(x.ts), x.accion === 'DEVUELTA' ? 'Devuelta al despachador' : 'Cambio de estado', x.id_ofsc, fmtF(x.fecha_agenda), x.zona, x.despacho, x.tipo_actividad, x.comuna, x.estado_anterior || '', x.estado_nuevo, x.fecha_adelanto ? fmtF(x.fecha_adelanto) : '', x.usuario_nombre || '', x.usuario, x.observaciones || '']);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([cab, ...filas]), 'HISTORIAL ESTADOS');
   XLSX.writeFile(wb, `HISTORIAL ESTADOS ${fmtF(S.hd)}${S.hd !== S.hh ? ' a ' + fmtF(S.hh) : ''}.xlsx`);
@@ -326,6 +326,23 @@ async function vRutas() {
   <div class="panel scroll"><h2 class="ph">Detalle de rutas</h2><table><thead><tr><th>Técnico</th><th class="n">#</th><th>ID OFSC</th><th>Tipo</th><th>Bloque</th><th>Dirección</th><th>Llegada</th><th>Inicio</th><th>Fin</th><th class="n">Viaje km</th><th class="n">Viaje min</th><th>Técnico hoy en WFM</th></tr></thead><tbody>
   ${d.rutas.flatMap(r => r.paradas.map((p, k) => { const o = ords[p.id_ofsc] || {}; return `<tr><td>${k ? '' : esc(r.tecnico)}</td><td class="n">${k + 1}</td><td>${esc(p.id_ofsc)}</td><td>${esc(o.tipo_actividad)}</td><td>${esc(o.bloque)}</td><td>${esc(o.direccion)}, ${esc(o.comuna)}</td><td>${hhmm(p.llegada)}</td><td>${hhmm(p.inicio)}</td><td>${hhmm(p.fin)}</td><td class="n">${p.viaje_km}</td><td class="n">${p.viaje_min}</td><td>${esc(o.tecnico || '')}</td></tr>`; })).join('')}</tbody></table></div>`;
 }
+// Fecha de adelanto (estado ADELANTA): se elige en un cuadro al marcar ADELANTA y se puede corregir en la fila
+const diaAntes = f => (d => (d.setUTCDate(d.getUTCDate() - 1), d.toISOString().substring(0, 10)))(new Date(f + 'T12:00:00Z'));
+const adel = (o, src) => o.estado_coord === 'ADELANTA' ? `<span class="tec adel${o.fecha_adelanto ? '' : ' falta'}">Adelantada al <input type="date" data-adel="${esc(o.id_ofsc)}" data-src="${src}" value="${esc(o.fecha_adelanto || '')}" min="${S.me.hoy}" max="${diaAntes(o.fecha_agenda)}" aria-label="Fecha de adelanto"></span>` : '';
+function pedirAdelanto(id, src) {
+  const o = (src === 'fut' ? S.fut : S.ord).find(x => x.id_ofsc === id); if (!o) return;
+  S.adelPend = id;
+  $('dlgc').innerHTML = `<h2 style="margin:0 0 8px">Adelantar orden ${esc(id)}</h2><p>Agendada para el <b>${fmtF(o.fecha_agenda)}</b>. ¿A qué día se adelanta?</p>
+    <p><input type="date" id="adf" min="${S.me.hoy}" max="${diaAntes(o.fecha_agenda)}" value="${S.me.hoy <= diaAntes(o.fecha_agenda) ? (S.me.manana <= diaAntes(o.fecha_agenda) ? S.me.manana : S.me.hoy) : ''}"></p>
+    <p style="margin-top:12px"><button class="btn" data-adok="${esc(id)}" data-src="${src}">Guardar como ADELANTA</button></p>`;
+  $('dlg').showModal();
+}
+async function guardarOrden(id, src, body) {
+  const o = await api('/ordenes/' + encodeURIComponent(id), { method: 'PATCH', body });
+  if (src === 'fut') S.fut = S.fut.map(x => x.id_ofsc === id ? o : x); else S.ord = S.ord.map(x => x.id_ofsc === id ? o : x);
+  return o;
+}
+
 // ---------- Carga futura: adelantar actividades de los próximos días ----------
 async function vFutura() {
   const sup = nivel() >= 2, r = await api('/futura/resumen');
@@ -351,7 +368,7 @@ async function vFutura() {
    <td style="white-space:nowrap">${o.telefono ? `<a href="tel:+${esc(o.telefono)}">${esc(o.telefono)}</a>` : ''}</td>
    <td>${esc(o.plan)}</td>
    ${sup ? `<td><select data-fid="${esc(o.id_ofsc)}" data-fk="despacho" aria-label="Despacho"><option value="">Sin asignar</option>${S.desp.filter(d => d.zona === o.zona && d.activo).map(d => `<option ${d.nombre === o.despacho ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select></td>` : ''}
-   <td><select data-fid="${esc(o.id_ofsc)}" data-fk="estado_coord" aria-label="Estado">${S.me.estados.map(e => `<option ${e === o.estado_coord ? 'selected' : ''}>${e}</option>`).join('')}</select></td>
+   <td><select data-fid="${esc(o.id_ofsc)}" data-fk="estado_coord" aria-label="Estado">${S.me.estados.map(e => `<option ${e === o.estado_coord ? 'selected' : ''}>${e}</option>`).join('')}</select>${adel(o, 'fut')}</td>
    <td><input data-fid="${esc(o.id_ofsc)}" data-fk="observaciones" value="${esc(o.observaciones)}" placeholder="Nota de la llamada" aria-label="Observaciones"></td></tr>`).join('')
    || `<tr><td colspan="10" class="note">${S.fut.length ? 'No hay órdenes con ese filtro.' : 'No hay instalaciones descargadas para este día.'}</td></tr>`}
   </tbody></table></div>`;
@@ -520,6 +537,8 @@ document.addEventListener('change', async e => {
     if (t.id === 'ft') { S.ft = t.value; return render(); }
     if (t.id === 'ffut') { S.ffut = t.value; return render(); }
     if (t.id === 'ff') { S.ff = t.value; return render(); }
+    if ((t.dataset.k === 'estado_coord' || t.dataset.fk === 'estado_coord') && t.value === 'ADELANTA') return pedirAdelanto(t.dataset.id || t.dataset.fid, t.dataset.fid ? 'fut' : 'ord');
+    if (t.dataset.adel) { await guardarOrden(t.dataset.adel, t.dataset.src, { fecha_adelanto: t.value }); toast(`Orden ${t.dataset.adel} adelantada al ${fmtF(t.value)}`); return render(); }
     if (t.dataset.fk) {
       const id = t.dataset.fid, body = { [t.dataset.fk]: t.value };
       if (t.dataset.fk === 'estado_coord') { const obs = document.querySelector(`input[data-fk="observaciones"][data-fid="${CSS.escape(id)}"]`); if (obs) body.observaciones = obs.value; }
@@ -572,6 +591,13 @@ document.addEventListener('click', async e => {
     if (t.id === 'xls') { const f = $('fecha').value; return excel(`CARGA ${fmtF(f).substring(0, 5).replace('-', '.')}.xlsx`, [['CARGA RM', S.ord.filter(o => o.zona === 'RM')], ['CARGA NORTE', S.ord.filter(o => o.zona === 'NORTE')]]); }
     if (t.id === 'drive') { const L = S.ord.filter(o => o.retirada && (!S.z || o.zona === S.z)); if (!L.length) return toast('No hay retiradas'); return excel(`RETIRADAS ${fmtF($('fecha').value)}.xlsx`, [['RETIRADAS', L]]); }
     if (t.id === 'robot') { t.disabled = true; toast('Descargando desde WFM… puede tardar 1 o 2 minutos'); const r = await api('/robot', { method: 'POST' }).finally(() => { t.disabled = false; }); toast(`Listo: ${r.nuevas} nuevas, ${r.actualizadas} actualizadas`); return render(); }
+    if (t.dataset.adok) {
+      const id = t.dataset.adok, src = t.dataset.src, f = $('adf').value;
+      if (!f) return toast('Elige la fecha a la que se adelanta');
+      const sel = src === 'fut' ? 'fid' : 'id', obs = document.querySelector(`input[data-${src === 'fut' ? 'fk' : 'k'}="observaciones"][data-${sel}="${CSS.escape(id)}"]`);
+      await guardarOrden(id, src, { estado_coord: 'ADELANTA', fecha_adelanto: f, observaciones: obs ? obs.value : undefined });
+      S.adelPend = null; $('dlg').close(); toast(`Orden ${id}: ADELANTA al ${fmtF(f)}. Quedó registrado en el historial.`); return render();
+    }
     if (t.dataset.dev) {
       const o = S.ord.find(x => x.id_ofsc === t.dataset.dev);
       $('dlgc').innerHTML = `<h2 style="margin:0 0 8px">Devolver orden ${esc(t.dataset.dev)}</h2><p>Vuelve a la bandeja de <b>${esc(o?.despacho)}</b> para que la vuelva a gestionar. Su estado actual (${esc(o?.estado_coord)}) queda en el historial y la orden vuelve a PENDIENTE.</p>
@@ -643,4 +669,7 @@ window.addEventListener('hashchange', ruta);
   $('fecha').value = S.me.manana;
   sync(); ruta(); clima(); setInterval(clima, 30 * 60 * 1000);
 })();
+
+// Si se cierra el cuadro de adelanto sin guardar, la fila vuelve a su estado anterior
+document.getElementById('dlg')?.addEventListener('close', () => { if (S.adelPend) { S.adelPend = null; render(); } });
 }

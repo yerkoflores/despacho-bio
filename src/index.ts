@@ -65,6 +65,18 @@ app.patch('/api/ordenes/:id', async c => {
     else { set.push("gestionada=1", "gestion_ts=datetime('now')", 'gestion_por=?'); args.push(u.email); }
   }
   if (typeof b.observaciones === 'string') { set.push('observaciones=?'); args.push(b.observaciones.substring(0, 1000)); }
+  // ADELANTA exige la fecha a la que se adelanta (desde hoy y antes de la fecha agendada)
+  const estadoFinal = cambiaEstado ? b.estado_coord : o.estado_coord;
+  let fAdel: string | null = null;
+  if (b.fecha_adelanto !== undefined || (cambiaEstado && b.estado_coord === 'ADELANTA')) {
+    if (estadoFinal === 'ADELANTA') {
+      fAdel = String(b.fecha_adelanto || '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(fAdel)) return c.json({ error: 'Indica la fecha a la que se adelanta la actividad' }, 400);
+      if (fAdel < ahoraChile().fecha || fAdel >= String(o.fecha_agenda)) return c.json({ error: 'La fecha de adelanto debe ser desde hoy y anterior a la fecha agendada' }, 400);
+      set.push('fecha_adelanto=?'); args.push(fAdel);
+    }
+  }
+  if (cambiaEstado && b.estado_coord !== 'ADELANTA') set.push('fecha_adelanto=NULL');
   if (tomaFutura && set.length) { set.push('despacho=?'); args.push(u.despacho); }
   if (b.retirada !== undefined) {
     if (b.retirada && o.tipo_carga !== 'DIA SIGUIENTE') return c.json({ error: 'Solo se retiran de bandeja órdenes de día siguiente' }, 400);
@@ -78,9 +90,12 @@ app.patch('/api/ordenes/:id', async c => {
   await c.env.DB.prepare(`UPDATE ordenes SET ${set.join(',')}, actualizado=datetime('now') WHERE id_ofsc=?`).bind(...args, id).run();
   await audit(c.env, u, 'EDITAR_ORDEN', id, b);
   if (cambiaEstado) {
-    await c.env.DB.prepare(`INSERT INTO cambios_estado (id_ofsc,fecha_agenda,zona,despacho,estado_anterior,estado_nuevo,usuario,observaciones)
-      VALUES (?,?,?,?,?,?,?,?)`).bind(id, o.fecha_agenda ?? null, o.zona ?? null, o.despacho ?? null, o.estado_coord ?? null, b.estado_coord, u.email,
-      typeof b.observaciones === 'string' ? b.observaciones.substring(0, 1000) : (o.observaciones ?? null)).run();
+    await c.env.DB.prepare(`INSERT INTO cambios_estado (id_ofsc,fecha_agenda,zona,despacho,estado_anterior,estado_nuevo,usuario,observaciones,fecha_adelanto)
+      VALUES (?,?,?,?,?,?,?,?,?)`).bind(id, o.fecha_agenda ?? null, o.zona ?? null, (tomaFutura ? u.despacho : o.despacho) ?? null, o.estado_coord ?? null, b.estado_coord, u.email,
+      typeof b.observaciones === 'string' ? b.observaciones.substring(0, 1000) : (o.observaciones ?? null), fAdel).run();
+  } else if (fAdel) {
+    // Corrección de la fecha de adelanto: se anota en el último registro ADELANTA de la orden
+    await c.env.DB.prepare(`UPDATE cambios_estado SET fecha_adelanto=? WHERE id=(SELECT MAX(id) FROM cambios_estado WHERE id_ofsc=? AND estado_nuevo='ADELANTA')`).bind(fAdel, id).run();
   }
   return c.json(await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(id).first());
 });
