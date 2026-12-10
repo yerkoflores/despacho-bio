@@ -190,8 +190,9 @@ app.put('/api/m/:t', requiere('ADMIN'), async c => {
     row.solo_reparaciones = Number(row.solo_reparaciones) ? 1 : 0; row.activo = Number(row.activo ?? 1) ? 1 : 0;
     const antes = await c.env.DB.prepare('SELECT direccion,comuna FROM tecnicos WHERE nombre=?').bind(row.nombre).first<{ direccion: string; comuna: string }>();
     const cambio = !antes || antes.direccion !== row.direccion || antes.comuna !== row.comuna;
-    if (row.direccion && (cambio || !row.lat || !row.lng)) {
-      const g = await geocodificar(String(row.direccion), String(row.comuna || ''));
+    if (!row.ciudad && row.comuna) row.ciudad = ciudadDe('NORTE', String(row.comuna)) ?? 'RM';
+    if (row.direccion && row.ciudad && (cambio || !row.lat || !row.lng)) {
+      const g = await ubicarTecnico(String(row.direccion), String(row.comuna || ''), String(row.ciudad));
       if (g) { row.lat = g[0]; row.lng = g[1]; } else if (cambio) { row.lat = null; row.lng = null; }
     }
     if (!row.ciudad && row.comuna) row.ciudad = ciudadDe('NORTE', String(row.comuna)) ?? 'RM';
@@ -234,7 +235,6 @@ app.post('/api/tecnicos/importar', requiere('ADMIN'), async c => {
     const ciu = ciudadDe(h.zona, h.comuna); if (!ciu) continue;
     const k = norm(h.tecnico), m = ciudadTec.get(k) ?? {}; m[ciu] = (m[ciu] ?? 0) + h.n; ciudadTec.set(k, m);
   }
-  const nombreCiudad = Object.fromEntries(CIUDADES.map(x => [x.id, x.id === 'RM' ? 'Región Metropolitana' : x.nombre]));
   let ok = 0; const sinCiudad: string[] = [], sinUbicar: string[] = [];
   for (const f of filas.slice(0, 250)) {
     const nombre = norm(f.nombre || ''); if (!nombre) continue;
@@ -244,7 +244,7 @@ app.post('/api/tecnicos/importar', requiere('ADMIN'), async c => {
     const dir = (f.direccion || '').replace(/^-$/, '').trim();
     let g: [number, number] | null = null;
     if (!ciudad) sinCiudad.push(nombre);
-    else if (dir) { g = await geocodificar(dir, comuna || nombreCiudad[ciudad]); await new Promise(r => setTimeout(r, 1100)); }
+    else if (dir) { g = await ubicarTecnico(dir, comuna, ciudad); await new Promise(r => setTimeout(r, 1100)); }
     if (ciudad && dir && !g) sinUbicar.push(nombre);
     const solo = SOLO_REP.some(n => n.split(' ').every(p => nombre.includes(p))) ? 1 : 0;
     await c.env.DB.prepare(`INSERT INTO tecnicos (nombre,recurso_id,ciudad,direccion,comuna,lat,lng,solo_reparaciones,activo) VALUES (?,?,?,?,?,?,?,?,1)
@@ -256,6 +256,25 @@ app.post('/api/tecnicos/importar', requiere('ADMIN'), async c => {
   }
   await audit(c.env, c.get('u'), 'IMPORTAR_TECNICOS', null, { total: ok, sin_ciudad: sinCiudad.length, sin_ubicar: sinUbicar.length });
   return c.json({ importados: ok, sin_ciudad: sinCiudad, sin_ubicar: sinUbicar });
+});
+
+/** Ubica el domicilio de un técnico dentro de su ciudad. */
+async function ubicarTecnico(direccion: string, comuna: string, ciudad: string) {
+  const c = CIUDADES.find(x => x.id === ciudad);
+  const lugar = comuna || (ciudad === 'RM' ? 'Santiago' : c?.nombre ?? '');
+  return geocodificar(direccion, lugar, c?.centro, ciudad === 'RM' ? 0.45 : 0.25);
+}
+
+// Vuelve a ubicar los técnicos con dirección y ciudad que aún no tienen coordenadas
+app.post('/api/tecnicos/ubicar', requiere('ADMIN'), async c => {
+  const t = (await c.env.DB.prepare('SELECT nombre,direccion,comuna,ciudad FROM tecnicos WHERE lat IS NULL AND direccion IS NOT NULL AND ciudad IS NOT NULL AND activo=1').all<Record<string, string>>()).results;
+  const fallan: string[] = [];
+  for (const x of t) {
+    const g = await ubicarTecnico(x.direccion, x.comuna || '', x.ciudad);
+    if (g) await c.env.DB.prepare(`UPDATE tecnicos SET lat=?, lng=?, actualizado=datetime('now') WHERE nombre=?`).bind(g[0], g[1], x.nombre).run();
+    else fallan.push(x.nombre);
+  }
+  return c.json({ revisados: t.length, ubicados: t.length - fallan.length, sin_ubicar: fallan });
 });
 
 // Columnas que trae el export WFM (diagnóstico para el administrador)

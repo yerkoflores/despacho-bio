@@ -5,15 +5,37 @@ import { matrizEstimada } from './rutas';
 const UA = { 'User-Agent': 'DespachoBIO/1.0 (plataforma interna)', 'Accept-Language': 'es' };
 const OSRM = 'https://router.project-osrm.org';
 
-/** Dirección → [lat, lng] en Chile, o null. */
-export async function geocodificar(direccion: string, comuna: string): Promise<[number, number] | null> {
-  const q = [direccion, comuna, 'Chile'].filter(Boolean).join(', ');
+/** Limpia una dirección chilena: quita depto, block, torre, casa, parcela y lo que sigue. */
+export function limpiarDireccion(d: string): string {
+  return d.replace(/\s*[,;]?\s*\b(dep(to|artamento)?|dpto|block|blk|torre|casa|of(icina)?|piso|parcela|lote|sitio)\b\.?.*$/i, '')
+    .replace(/\b(av|avda)\.?\s/i, 'Avenida ').replace(/\s+/g, ' ').trim().replace(/,$/, '');
+}
+
+async function nominatim(params: Record<string, string>, caja?: [number, number, number]): Promise<[number, number] | null> {
+  const q = new URLSearchParams({ format: 'json', limit: '1', countrycodes: 'cl', ...params });
+  if (caja) { const [la, lo, r] = caja; q.set('viewbox', `${lo - r},${la + r},${lo + r},${la - r}`); q.set('bounded', '1'); }
   try {
-    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=cl&q=${encodeURIComponent(q)}`, { headers: UA });
-    if (!r.ok) return null;
-    const j = await r.json<{ lat: string; lon: string }[]>();
+    const res = await fetch(`https://nominatim.openstreetmap.org/search?${q}`, { headers: UA });
+    if (!res.ok) return null;
+    const j = await res.json<{ lat: string; lon: string }[]>();
     return j[0] ? [Number(j[0].lat), Number(j[0].lon)] : null;
   } catch { return null; }
+}
+
+/**
+ * Dirección → [lat, lng]. `lugar` es la comuna o la ciudad; `centro` limita la búsqueda a esa zona.
+ * Intenta la dirección limpia y, si no la encuentra, la calle sin número (ubicación aproximada).
+ */
+export async function geocodificar(direccion: string, lugar: string, centro?: [number, number], radio = 0.3): Promise<[number, number] | null> {
+  const limpia = limpiarDireccion(direccion);
+  const caja = centro ? [centro[0], centro[1], radio] as [number, number, number] : undefined;
+  const intentos = [`${limpia}, ${lugar}`, limpia, limpia.replace(/\s*#?\s*\d+[A-Z-]*\s*$/i, '')].filter((v, i, a) => v && a.indexOf(v) === i);
+  for (const q of intentos) {
+    const g = await nominatim({ q: caja ? q : `${q}, Chile` }, caja);
+    if (g) return g;
+    await new Promise(r => setTimeout(r, 1100));
+  }
+  return null;
 }
 
 /** Matriz de km y minutos por calles entre todos los puntos (OSRM table), o estimada. */
