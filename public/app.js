@@ -70,13 +70,12 @@ function vBandeja() {
   ${sup ? `<select id="fd" aria-label="Despacho"><option value="">Todos los despachos</option><option value="-" ${S.fd === '-' ? 'selected' : ''}>Sin despacho</option>${S.desp.map(d => `<option ${d.nombre === S.fd ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select>` : ''}
   <select id="f" aria-label="Estado">${['TODOS', ...S.me.estados].map(e => `<option ${e === S.f ? 'selected' : ''}>${e}</option>`).join('')}</select>
   <input id="q" placeholder="Buscar ID, comuna, cliente, RUT o teléfono" value="${esc(S.q)}" aria-label="Buscar" style="width:19em"></div>
-  <div class="panel scroll"><table class="stack bandeja"><thead><tr><th>ID OFSC</th><th>Comuna</th><th>Bloque</th><th>Cliente</th><th>RUT</th><th>Dirección</th><th>Teléfono</th><th>Plan</th>${sup ? '<th>Despacho</th>' : ''}<th>Estado coordinación</th><th>Observaciones</th>${sup ? '<th>Gestión</th>' : ''}</tr></thead><tbody>
+  <div class="panel scroll"><table class="stack bandeja"><thead><tr><th>ID OFSC</th><th>Comuna</th><th>Bloque</th><th>Cliente</th><th>Dirección</th><th>Teléfono</th><th>Plan</th>${sup ? '<th>Despacho</th>' : ''}<th>Estado coordinación</th><th>Observaciones</th>${sup ? '<th>Gestión</th>' : ''}</tr></thead><tbody>
   ${L.map(o => `<tr class="${o.en_wfm ? '' : 'wfm0'}" title="${o.en_wfm ? '' : 'Ya no aparece en WFM'}">
    <td><a href="#" data-hist="${esc(o.id_ofsc)}">${esc(o.id_ofsc)}</a>${o.tipo_carga === 'MISMO DIA' ? ' <span class="tag">Mismo día</span>' : ''}${o.tecnico ? `<span class="tec">${esc(o.tecnico)}</span>` : ''}</td>
    <td>${esc(o.comuna)}${o.aislada ? ' <span class="ais" title="Comuna aislada">⚠</span>' : ''}</td>
    <td style="white-space:nowrap">${esc((o.bloque || '').substring(0, 2))}</td>
-   <td class="cli">${esc(o.cliente)}</td>
-   <td style="white-space:nowrap">${esc(o.rut || '')}</td>
+   <td class="cli">${esc(o.cliente)}${o.rut ? `<span class="tec">RUT ${esc(o.rut)}</span>` : ''}</td>
    <td class="dir">${esc(o.direccion)}</td>
    <td style="white-space:nowrap">${o.telefono ? `<a href="tel:+${esc(o.telefono)}">${esc(o.telefono)}</a>` : ''}</td>
    <td>${esc(o.plan)}${o.trabajo === 'TRASLADO' ? ' <span class="tag">Traslado</span>' : ''}</td>
@@ -84,7 +83,7 @@ function vBandeja() {
    <td><select data-id="${esc(o.id_ofsc)}" data-k="estado_coord" aria-label="Estado">${S.me.estados.map(e => `<option ${e === o.estado_coord ? 'selected' : ''}>${e}</option>`).join('')}</select></td>
    <td><input data-id="${esc(o.id_ofsc)}" data-k="observaciones" value="${esc(o.observaciones)}" placeholder="Nota de la llamada" aria-label="Observaciones"></td>
    ${sup ? `<td style="white-space:nowrap">${o.gestionada || o.retirada ? `<span class="note">${o.retirada ? 'Retirada' : 'Gestionada'} ${esc(hCL(o.gestion_ts))}</span>${/instal/i.test(o.tipo_actividad || '') ? '' : `<br><span class="note">${esc(o.tipo_actividad)} (solo ruta)</span>`}` : `<span class="note">${/instal/i.test(o.tipo_actividad || '') ? 'Por gestionar' : esc(o.tipo_actividad) + ' (solo ruta)'}</span>`}</td>` : ''}</tr>`).join('')
-   || `<tr><td colspan="12" class="note">${B.length ? 'No hay órdenes con ese filtro.' : 'No hay órdenes para esta fecha.'}</td></tr>`}
+   || `<tr><td colspan="11" class="note">${B.length ? 'No hay órdenes con ese filtro.' : 'No hay órdenes para esta fecha.'}</td></tr>`}
   </tbody></table></div>
   <p class="note">${sup ? 'El despacho gestiona solo instalaciones; reparaciones, postventas, retiros y mantenciones no se reparten a los despachadores pero sí entran en las Rutas. Una orden queda gestionada cuando tiene un estado distinto de PENDIENTE; sigue visible y cada cambio queda en Historial estados.' : 'Aquí ves tus instalaciones. Escribe la observación y elige el estado: la orden queda gestionada pero sigue en tu bandeja, y cada cambio queda en el historial. Puedes corregirla cuando quieras.'} Las filas atenuadas ya no aparecen en WFM.</p>`;
 }
