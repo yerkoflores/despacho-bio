@@ -230,6 +230,8 @@ async function vAdmin() {
   if (m === 'usuarios' || m === 'despachos') S.despAdm = await api('/m/despachos');
   const sinDef = ['RM', 'NORTE'].filter(z => !grupos.some(g => g.zona === z && +g.por_defecto && +g.activo));
   return `<div class="row"><h2>Administración</h2>${Object.entries(MAESTROS).map(([k, v]) => `<button class="btn ${k === m ? '' : 'alt'}" data-mae="${k}">${v.t.split(' (')[0]}</button>`).join('')}<button class="btn alt" id="aud">Auditoría</button></div>
+  <div class="panel"><h2 class="ph">Ajustes</h2><label style="display:flex;gap:10px;align-items:center"><select id="ajresp" aria-label="Respaldo obligatorio"><option value="0">No</option><option value="1" ${S.me.respaldo_obligatorio ? 'selected' : ''}>Sí</option></select>
+  <span><b>Respaldo obligatorio al confirmar</b>: imagen de la conversación en CONFIRMADA WHATSAPP y audio en CONFIRMADA DIAL. Con "No" se confirma sin adjuntar nada.</span></label></div>
   ${m === 'usuarios' && !est.correo ? '<div class="err">El envío de invitaciones por correo aún no está configurado. Mientras tanto, envía el enlace de la plataforma a cada persona.</div>' : ''}
   ${sinDef.length ? `<div class="err">La zona ${sinDef.join(' y ')} no tiene grupo por defecto: las comunas sin regla de esa zona no se repartirán. Marca uno en Grupos.</div>` : ''}
   ${!est.robot ? '<div class="err">El robot WFM aún no tiene usuario y clave: la descarga automática no correrá hasta configurarlos.</div>' : ''}
@@ -644,7 +646,8 @@ document.addEventListener('change', async e => {
     if (t.id === 'ft') { S.ft = t.value; return render(); }
     if (t.id === 'ffut') { S.ffut = t.value; return render(); }
     if (t.id === 'ff') { S.ff = t.value; return render(); }
-    if ((t.dataset.k === 'estado_coord' || t.dataset.fk === 'estado_coord') && RESPALDO[t.value]) return pedirRespaldo(t.dataset.id || t.dataset.fid, t.dataset.fid ? 'fut' : 'ord', t.value);
+    if ((t.dataset.k === 'estado_coord' || t.dataset.fk === 'estado_coord') && S.me.respaldo_obligatorio && RESPALDO[t.value]) return pedirRespaldo(t.dataset.id || t.dataset.fid, t.dataset.fid ? 'fut' : 'ord', t.value);
+    if (t.id === 'ajresp') { await api('/ajustes', { method: 'PUT', body: { respaldo_obligatorio: t.value === '1' } }); S.me.respaldo_obligatorio = t.value === '1'; toast(`Respaldo obligatorio ${S.me.respaldo_obligatorio ? 'activado' : 'desactivado'}`); return; }
     if (t.id === 'respf') return await elegirRespaldo(t.files[0]);
     if ((t.dataset.k === 'estado_coord' || t.dataset.fk === 'estado_coord') && t.value === 'ADELANTA') return pedirAdelanto(t.dataset.id || t.dataset.fid, t.dataset.fid ? 'fut' : 'ord');
     if (t.dataset.adel) { await guardarOrden(t.dataset.adel, t.dataset.src, { fecha_adelanto: t.value }); toast(`Orden ${t.dataset.adel} adelantada al ${fmtF(t.value)}`); return render(); }

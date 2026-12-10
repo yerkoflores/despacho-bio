@@ -32,7 +32,18 @@ const requiere = (rol: keyof typeof NIVEL) => async (c: any, next: () => Promise
 const audit = (env: Env, u: Usuario, accion: string, id: string | null, detalle: unknown) =>
   env.DB.prepare('INSERT INTO auditoria (usuario,accion,id_ofsc,detalle) VALUES (?,?,?,?)').bind(u.email, accion, id, JSON.stringify(detalle)).run();
 
-app.get('/api/me', c => c.json({ ...c.get('u'), hoy: ahoraChile().fecha, manana: manana(), estados: ESTADOS, estados_todos: [...ESTADOS, ...ESTADOS_ANTIGUOS] }));
+const ajuste = async (env: Env, clave: string) => (await env.DB.prepare('SELECT valor FROM ajustes WHERE clave=?').bind(clave).first<{ valor: string }>())?.valor ?? null;
+app.get('/api/me', async c => c.json({ ...c.get('u'), hoy: ahoraChile().fecha, manana: manana(), estados: ESTADOS, estados_todos: [...ESTADOS, ...ESTADOS_ANTIGUOS],
+  respaldo_obligatorio: (await ajuste(c.env, 'respaldo_obligatorio')) === '1' }));
+app.put('/api/ajustes', requiere('ADMIN'), async c => {
+  const b = await c.req.json<Record<string, unknown>>();
+  if (b.respaldo_obligatorio !== undefined) {
+    const v = b.respaldo_obligatorio ? '1' : '0';
+    await c.env.DB.prepare(`INSERT INTO ajustes (clave,valor) VALUES ('respaldo_obligatorio',?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor, actualizado=datetime('now')`).bind(v).run();
+    await audit(c.env, c.get('u'), 'AJUSTE', null, { respaldo_obligatorio: v });
+  }
+  return c.json({ ok: true });
+});
 
 // ---------- Órdenes ----------
 app.get('/api/ordenes', async c => {
@@ -62,7 +73,7 @@ app.patch('/api/ordenes/:id', async c => {
   const set: string[] = [], args: unknown[] = [];
   const cambiaEstado = typeof b.estado_coord === 'string' && ESTADOS.includes(b.estado_coord) && b.estado_coord !== o.estado_coord;
   // Confirmar por WhatsApp exige imagen de la conversación; por llamada, el audio
-  const respaldo = cambiaEstado ? RESPALDO[String(b.estado_coord)] : undefined;
+  const respaldo = cambiaEstado && (await ajuste(c.env, 'respaldo_obligatorio')) === '1' ? RESPALDO[String(b.estado_coord)] : undefined;
   if (respaldo && !(await c.env.DB.prepare('SELECT 1 FROM adjuntos WHERE id_ofsc=? AND tipo=? LIMIT 1').bind(id, respaldo).first()))
     return c.json({ error: respaldo === 'IMAGEN' ? 'Adjunta la imagen de la conversación de WhatsApp para confirmar' : 'Adjunta el audio del Dial para confirmar' }, 400);
   if (cambiaEstado) {
