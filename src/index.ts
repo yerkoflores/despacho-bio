@@ -329,6 +329,69 @@ app.post('/api/tecnicos/ubicar', requiere('ADMIN'), async c => {
 // Columnas que trae el export WFM (diagnóstico para el administrador)
 app.get('/api/wfm-columnas', requiere('ADMIN'), async c => c.json((await c.env.DB.prepare('SELECT * FROM wfm_columnas ORDER BY archivo, idx').all()).results));
 
+/** Técnicos que trabajan en una ciudad en una fecha: los que viven ahí y no están trasladados, más los trasladados a ella. */
+async function tecnicosCiudad(env: Env, ciudad: string, fecha: string) {
+  const tras = (await env.DB.prepare(`SELECT * FROM traslados WHERE desde<=?1 AND (hasta IS NULL OR hasta='' OR hasta>=?1) ORDER BY id DESC`).bind(fecha).all<Record<string, any>>()).results;
+  const vigente = new Map<string, Record<string, any>>();
+  for (const t of tras) if (!vigente.has(t.tecnico)) vigente.set(t.tecnico, t);
+  const base = (await env.DB.prepare('SELECT nombre,lat,lng,solo_reparaciones,ciudad FROM tecnicos WHERE activo=1').all<Record<string, any>>()).results;
+  const out: (Tecnico & { traslado?: boolean })[] = [], sinDom: string[] = [];
+  for (const t of base) {
+    const tr = vigente.get(t.nombre);
+    const enCiudad = tr ? tr.ciudad === ciudad : t.ciudad === ciudad;
+    if (!enCiudad) continue;
+    const lat = tr ? tr.lat : t.lat, lng = tr ? tr.lng : t.lng;
+    if (lat == null || lng == null) { sinDom.push(t.nombre); continue; }
+    out.push({ nombre: t.nombre, lat, lng, solo_reparaciones: t.solo_reparaciones, traslado: !!tr });
+  }
+  return { tecnicos: out, sinDomicilio: sinDom };
+}
+
+// ---------- Traslados ----------
+app.get('/api/traslados', requiere('SUPERVISOR'), async c => c.json((await c.env.DB.prepare('SELECT * FROM traslados ORDER BY (hasta IS NULL OR hasta>=date(\'now\')) DESC, desde DESC LIMIT 300').all()).results));
+app.put('/api/traslados', requiere('SUPERVISOR'), async c => {
+  const b = await c.req.json<Record<string, any>>();
+  const tecnico = norm(String(b.tecnico || '')), ciudad = String(b.ciudad || ''), direccion = String(b.direccion || '').trim();
+  if (!tecnico || !ciudad || !direccion || !b.desde) return c.json({ error: 'Faltan técnico, ciudad, dirección o fecha de inicio' }, 400);
+  if (!await c.env.DB.prepare('SELECT 1 FROM tecnicos WHERE nombre=?').bind(tecnico).first()) return c.json({ error: 'El técnico no existe en Administración › Técnicos' }, 400);
+  if (b.hasta && b.hasta < b.desde) return c.json({ error: 'La fecha de término es anterior a la de inicio' }, 400);
+  let lat = b.lat === '' || b.lat == null ? null : Number(b.lat), lng = b.lng === '' || b.lng == null ? null : Number(b.lng);
+  const antes = b.id ? await c.env.DB.prepare('SELECT direccion,comuna,ciudad FROM traslados WHERE id=?').bind(b.id).first<Record<string, string>>() : null;
+  if (lat == null || lng == null || !antes || antes.direccion !== direccion || antes.comuna !== (b.comuna || '') || antes.ciudad !== ciudad) {
+    const g = await ubicarTecnico(direccion, norm(String(b.comuna || '')), ciudad);
+    if (!g) return c.json({ error: 'No encontré esa dirección en el mapa. Revísala o escribe la latitud y longitud.' }, 400);
+    [lat, lng] = g;
+  }
+  const args = [tecnico, ciudad, direccion, norm(String(b.comuna || '')) || null, lat, lng, b.desde, b.hasta || null, String(b.motivo || '').substring(0, 300) || null];
+  if (b.id) await c.env.DB.prepare('UPDATE traslados SET tecnico=?,ciudad=?,direccion=?,comuna=?,lat=?,lng=?,desde=?,hasta=?,motivo=? WHERE id=?').bind(...args, b.id).run();
+  else await c.env.DB.prepare('INSERT INTO traslados (tecnico,ciudad,direccion,comuna,lat,lng,desde,hasta,motivo,creado_por) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(...args, c.get('u').email).run();
+  await audit(c.env, c.get('u'), b.id ? 'EDITAR_TRASLADO' : 'CREAR_TRASLADO', null, { tecnico, ciudad, desde: b.desde, hasta: b.hasta });
+  return c.json({ ok: true, lat, lng });
+});
+// Técnicos que trabajaron en WFM (últimos 14 días) en una ciudad distinta a la de su domicilio y sin traslado vigente
+app.get('/api/traslados/sugeridos', requiere('SUPERVISOR'), async c => {
+  const hoy = ahoraChile().fecha, desde = sumarDias(hoy, -14);
+  const tec = (await c.env.DB.prepare('SELECT nombre,recurso_id,ciudad FROM tecnicos WHERE activo=1').all<Record<string, any>>()).results;
+  const porRid = new Map(tec.filter(t => t.recurso_id).map(t => [String(t.recurso_id), t])), porNom = new Map(tec.map(t => [t.nombre, t]));
+  const vig = new Set((await c.env.DB.prepare(`SELECT tecnico FROM traslados WHERE desde<=?1 AND (hasta IS NULL OR hasta='' OR hasta>=?1)`).bind(hoy).all<{ tecnico: string }>()).results.map(x => x.tecnico));
+  const h = (await c.env.DB.prepare(`SELECT recurso_id, tecnico, zona, comuna, COUNT(*) n, MAX(fecha_agenda) ultima FROM ordenes
+    WHERE fecha_agenda>=? AND (recurso_id<>'' OR tecnico<>'') GROUP BY recurso_id, tecnico, zona, comuna`).bind(desde).all<Record<string, any>>()).results;
+  const acc = new Map<string, { tecnico: string; domicilio: string; ciudad: string; ordenes: number; ultima: string }>();
+  for (const x of h) {
+    const t = (x.recurso_id && porRid.get(String(x.recurso_id))) || porNom.get(norm(x.tecnico || ''));
+    const ciu = ciudadDe(x.zona, x.comuna);
+    if (!t || !ciu || !t.ciudad || ciu === t.ciudad || vig.has(t.nombre)) continue;
+    const k = t.nombre + '|' + ciu, a = acc.get(k) ?? { tecnico: t.nombre, domicilio: t.ciudad, ciudad: ciu, ordenes: 0, ultima: '' };
+    a.ordenes += x.n; if (x.ultima > a.ultima) a.ultima = x.ultima; acc.set(k, a);
+  }
+  return c.json([...acc.values()].sort((a, b) => b.ultima.localeCompare(a.ultima) || b.ordenes - a.ordenes));
+});
+app.delete('/api/traslados/:id', requiere('SUPERVISOR'), async c => {
+  await c.env.DB.prepare('DELETE FROM traslados WHERE id=?').bind(c.req.param('id')).run();
+  await audit(c.env, c.get('u'), 'BORRAR_TRASLADO', null, { id: c.req.param('id') });
+  return c.json({ ok: true });
+});
+
 const ESTADOS_FUERA = ['RECHAZA', 'CANCELADA', 'DUPLICADA', 'REAGENDA', 'DIRECCION ERRADA'];
 async function ordenesCiudad(env: Env, fecha: string, ciudad: string) {
   const r = await env.DB.prepare(`SELECT id_ofsc,tipo_actividad,bloque,comuna,direccion,zona,despacho,estado_coord,tecnico,recurso,lat,lng,duracion_min,retirada,en_wfm
@@ -339,7 +402,7 @@ async function ordenesCiudad(env: Env, fecha: string, ciudad: string) {
 app.get('/api/mapa', async c => {
   const u = c.get('u'), fecha = c.req.query('fecha') || manana(), ciudad = c.req.query('ciudad') || 'RM';
   const ords = await ordenesCiudad(c.env, fecha, ciudad);
-  const tec = NIVEL[u.rol] >= 2 ? (await c.env.DB.prepare('SELECT nombre,lat,lng,solo_reparaciones FROM tecnicos WHERE ciudad=? AND activo=1 AND lat IS NOT NULL').bind(ciudad).all()).results : [];
+  const tec = NIVEL[u.rol] >= 2 ? (await tecnicosCiudad(c.env, ciudad, fecha)).tecnicos : [];
   return c.json({ ciudades: CIUDADES, ciudad, ordenes: ords, tecnicos: tec });
 });
 
@@ -363,8 +426,7 @@ app.get('/api/rutas', requiere('SUPERVISOR'), async c => {
   const minimo = Math.max(1, Number(c.req.query('minimo') || 4));
   const todas = (await ordenesCiudad(c.env, fecha, ciudad)).filter(o => o.en_wfm && !o.retirada && !ESTADOS_FUERA.includes(o.estado_coord));
   const ords = todas.filter(o => o.lat != null && o.lng != null) as unknown as (OrdenRuta & Record<string, any>)[];
-  const tecs = (await c.env.DB.prepare('SELECT nombre,lat,lng,solo_reparaciones FROM tecnicos WHERE ciudad=? AND activo=1 AND lat IS NOT NULL').bind(ciudad).all<Tecnico>()).results;
-  const sinTec = (await c.env.DB.prepare('SELECT nombre FROM tecnicos WHERE ciudad=? AND activo=1 AND lat IS NULL').bind(ciudad).all<{ nombre: string }>()).results.map(x => x.nombre);
+  const { tecnicos: tecs, sinDomicilio: sinTec } = await tecnicosCiudad(c.env, ciudad, fecha);
   const m = await matrizViaje([...tecs.map(t => [t.lat, t.lng] as [number, number]), ...ords.map(o => [o.lat, o.lng] as [number, number])]);
   const p = proponerRutas(tecs, ords.map(o => ({ ...o, duracion: o.duracion_min })), m, { minimo });
   return c.json({ fecha, ciudad, fuente: m.fuente, ...p, tecnicos: tecs, ordenes: ords,

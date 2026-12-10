@@ -20,7 +20,7 @@ const tag = e => `<span class="tag ${e === 'CONFIRMADA' ? 'CONFIRMADA' : e === '
 const nivel = () => NIVEL[S.me.rol];
 
 const VISTAS = [
-  ['bandeja', 'Bandeja', 1], ['mapa', 'Mapa', 1], ['rutas', 'Rutas', 2], ['dashboard', 'Dashboard', 2], ['supervision', 'Supervisión', 2], ['cargas', 'Cargas WFM', 2],
+  ['bandeja', 'Bandeja', 1], ['mapa', 'Mapa', 1], ['rutas', 'Rutas', 2], ['traslados', 'Traslados', 2], ['dashboard', 'Dashboard', 2], ['supervision', 'Supervisión', 2], ['cargas', 'Cargas WFM', 2],
   ['historial', 'Historial estados', 2], ['horarios', 'Horarios', 2], ['admin', 'Administración', 3],
 ];
 
@@ -314,11 +314,40 @@ async function vRutas() {
     ${r.paradas.map(p => { const o = ords[p.id_ofsc] || {}; return `<span class="via" style="left:${x(p.llegada - p.viaje_min)};width:${ancho(p.llegada - p.viaje_min, p.llegada)}" title="Viaje ${p.viaje_km} km · ${p.viaje_min} min"></span>${p.inicio > p.llegada ? `<span class="esp" style="left:${x(p.llegada)};width:${ancho(p.llegada, p.inicio)}" title="Espera hasta el bloque"></span>` : ''}<span class="act" style="left:${x(p.inicio)};width:${ancho(p.inicio, p.fin)};background:${COLOR_TIPO(o.tipo_actividad)}" title="${esc(p.id_ofsc)} · ${esc(o.tipo_actividad)}\n${esc(o.direccion)}, ${esc(o.comuna)}\nBloque ${esc(o.bloque)} · ${hhmm(p.inicio)}–${hhmm(p.fin)}\nViaje ${p.viaje_km} km, ${p.viaje_min} min">${esc(p.id_ofsc)}, ${esc((o.tipo_actividad || '').substring(0, 5))}</span>`; }).join('')}</div></div>`).join('')}
   </div>
   <p class="note">Gris: viaje · rayado: espera hasta el inicio del bloque · color: actividad (${[['Instalación', '#3b82c4'], ['Reparación', '#d97706'], ['Postventa', '#0f9d76'], ['Retiro', '#7c3aed']].map(([k, c]) => `<b style="color:${c}">${k}</b>`).join(', ')}). ${d.fuente === 'calles' ? 'Tiempos por calles con 15 % extra por tráfico.' : 'Tiempos estimados en línea recta (el servicio de calles no respondió).'} Es una propuesta: no cambia nada en WFM.</p>
+  <div class="panel scroll"><h2 class="ph">Kilómetros por técnico con la ruta propuesta</h2><table><thead><tr><th>Técnico</th><th>Sale desde</th><th class="n">Actividades</th><th class="n">km a recorrer</th><th class="n">Tiempo de viaje</th><th>Salida</th><th>Termina</th></tr></thead><tbody>
+  ${[...d.rutas].sort((a, b) => b.km - a.km).map(r => { const t = d.tecnicos.find(x => x.nombre === r.tecnico) || {}; return `<tr><td>${esc(r.tecnico)}${r.solo_reparaciones ? ' <span class="tag">Solo reparaciones</span>' : ''}</td><td>${t.traslado ? '<span class="tag RET">Traslado</span> domicilio temporal' : 'Su domicilio'}</td><td class="n">${r.paradas.length}</td><td class="n"><b>${r.km}</b></td><td class="n">${hhmm(r.viaje_min)}</td><td>${hhmm(r.salida)}</td><td>${hhmm(r.fin)}</td></tr>`; }).join('')}
+  <tr style="font-weight:700"><td>Total</td><td></td><td class="n">${d.rutas.reduce((t, r) => t + r.paradas.length, 0)}</td><td class="n">${Math.round(d.rutas.reduce((t, r) => t + r.km, 0) * 10) / 10}</td><td class="n">${hhmm(d.rutas.reduce((t, r) => t + r.viaje_min, 0))}</td><td></td><td></td></tr></tbody></table>
+  <p class="note">km desde el domicilio (o domicilio temporal, si está trasladado) hasta la última actividad, por calles.</p></div>
   <div id="rmapa" class="mapa" style="height:460px"></div>
   ${d.sin_asignar.length ? `<div class="panel scroll"><h2 class="ph">Sin asignar</h2><table><thead><tr><th>ID OFSC</th><th>Tipo</th><th>Bloque</th><th>Dirección</th><th>Motivo</th></tr></thead><tbody>${d.sin_asignar.map(s => { const o = ords[s.id_ofsc] || {}; return `<tr><td>${esc(s.id_ofsc)}</td><td>${esc(o.tipo_actividad)}</td><td>${esc(o.bloque)}</td><td>${esc(o.direccion)}, ${esc(o.comuna)}</td><td>${esc(s.motivo)}</td></tr>`; }).join('')}</tbody></table></div>` : ''}
   <div class="panel scroll"><h2 class="ph">Detalle de rutas</h2><table><thead><tr><th>Técnico</th><th class="n">#</th><th>ID OFSC</th><th>Tipo</th><th>Bloque</th><th>Dirección</th><th>Llegada</th><th>Inicio</th><th>Fin</th><th class="n">Viaje km</th><th class="n">Viaje min</th><th>Técnico hoy en WFM</th></tr></thead><tbody>
   ${d.rutas.flatMap(r => r.paradas.map((p, k) => { const o = ords[p.id_ofsc] || {}; return `<tr><td>${k ? '' : esc(r.tecnico)}</td><td class="n">${k + 1}</td><td>${esc(p.id_ofsc)}</td><td>${esc(o.tipo_actividad)}</td><td>${esc(o.bloque)}</td><td>${esc(o.direccion)}, ${esc(o.comuna)}</td><td>${hhmm(p.llegada)}</td><td>${hhmm(p.inicio)}</td><td>${hhmm(p.fin)}</td><td class="n">${p.viaje_km}</td><td class="n">${p.viaje_min}</td><td>${esc(o.tecnico || '')}</td></tr>`; })).join('')}</tbody></table></div>`;
 }
+async function vTraslados() {
+  const [L, sug, tec] = await Promise.all([api('/traslados'), api('/traslados/sugeridos'), S.tecs ? S.tecs : api('/m/tecnicos')]);
+  S.tecs = tec; S.tras = L;
+  const hoy = S.me.hoy, vig = t => t.desde <= hoy && (!t.hasta || t.hasta >= hoy);
+  const ed = S.trasEd ? L.find(x => x.id === S.trasEd) || {} : {};
+  return `<div class="row"><h2>Traslados de técnicos</h2></div>
+  <p class="note" style="margin-top:0">Técnicos que viven en una ciudad pero apoyan en otra. Mientras el traslado está vigente, la ruta propuesta parte desde el domicilio temporal y el técnico aparece en la ciudad de apoyo.</p>
+  <div class="panel"><h2 class="ph">${ed.id ? 'Editar traslado' : 'Nuevo traslado'}</h2>
+  <div class="tform">
+   <label>Técnico<input id="tr_tec" list="tr_tecs" value="${esc(ed.tecnico || '')}" placeholder="Nombre del técnico"><datalist id="tr_tecs">${tec.map(t => `<option value="${esc(t.nombre)}">${esc(t.ciudad || 'sin ciudad')}</option>`).join('')}</datalist></label>
+   <label>Ciudad de apoyo<select id="tr_ciu">${CIUDADES.map(([k, n]) => `<option value="${k}" ${k === ed.ciudad ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+   <label class="w2">Domicilio temporal (alojamiento)<input id="tr_dir" value="${esc(ed.direccion || '')}" placeholder="Calle y número"></label>
+   <label>Comuna<input id="tr_com" value="${esc(ed.comuna || '')}"></label>
+   <label>Desde<input type="date" id="tr_des" value="${esc(ed.desde || hoy)}"></label>
+   <label>Hasta<input type="date" id="tr_has" value="${esc(ed.hasta || '')}"></label>
+   <label class="w2">Motivo<input id="tr_mot" value="${esc(ed.motivo || '')}" placeholder="Ej: apoyo por alta demanda"></label>
+  </div>
+  <p><button class="btn" id="tr_ok">${ed.id ? 'Guardar cambios' : 'Agregar traslado'}</button>${ed.id ? ' <button class="btn alt" id="tr_can">Cancelar</button>' : ''}</p></div>
+  ${sug.length ? `<div class="panel scroll"><h2 class="ph">Posibles traslados detectados en WFM (últimos 14 días)</h2><table><thead><tr><th>Técnico</th><th>Domicilio en</th><th>Trabajando en</th><th class="n">Órdenes</th><th>Última</th><th></th></tr></thead><tbody>
+  ${sug.map(x => `<tr><td>${esc(x.tecnico)}</td><td>${esc(x.domicilio)}</td><td><b>${esc(x.ciudad)}</b></td><td class="n">${x.ordenes}</td><td>${esc(fmtF(x.ultima))}</td><td><button class="btn alt" data-trsug="${esc(x.tecnico)}|${esc(x.ciudad)}">Registrar traslado</button></td></tr>`).join('')}</tbody></table></div>` : ''}
+  <div class="panel scroll"><h2 class="ph">Traslados registrados</h2><table><thead><tr><th>Técnico</th><th>Estado</th><th>Ciudad de apoyo</th><th>Domicilio temporal</th><th>Desde</th><th>Hasta</th><th>Motivo</th><th></th></tr></thead><tbody>
+  ${L.map(t => `<tr><td>${esc(t.tecnico)}</td><td>${vig(t) ? '<span class="tag CONFIRMADA">Vigente</span>' : t.desde > hoy ? '<span class="tag">Programado</span>' : '<span class="note">Terminado</span>'}</td><td>${esc((CIUDADES.find(c => c[0] === t.ciudad) || [, t.ciudad])[1])}</td><td>${esc(t.direccion)}${t.comuna ? ', ' + esc(t.comuna) : ''}</td><td>${esc(fmtF(t.desde))}</td><td>${t.hasta ? esc(fmtF(t.hasta)) : '<span class="note">sin término</span>'}</td><td>${esc(t.motivo || '')}</td><td style="white-space:nowrap"><button class="btn alt" data-tred="${t.id}">Editar</button> <button class="btn alt" data-trdel="${t.id}">Borrar</button></td></tr>`).join('') || '<tr><td colspan="8" class="note">Aún no hay traslados.</td></tr>'}
+  </tbody></table></div>`;
+}
+
 function dibujarRutas(d) {
   if (!$('rmapa')) return;
   cargarLeaflet().then(() => {
@@ -433,7 +462,7 @@ async function render() {
   $('tabs').innerHTML = VISTAS.filter(x => nivel() >= x[2]).map(x => `<a href="#${x[0]}" class="${x[0] === v ? 'on' : ''}">${x[1]}</a>`).join('') + (nivel() >= 2 ? '<a href="/monitor" title="Monitor para celular y escritorio">Monitor</a>' : '');
   try {
     if (v === 'bandeja' || v === 'supervision') await cargarOrdenes();
-    $('app').innerHTML = v === 'bandeja' ? vBandeja() : v === 'supervision' ? vSupervision() : v === 'dashboard' ? await vDashboard() : v === 'cargas' ? await vCargas() : v === 'horarios' ? await vHorarios() : v === 'historial' ? await vHistorial() : v === 'mapa' ? await vMapa() : v === 'rutas' ? await vRutas() : await vAdmin();
+    $('app').innerHTML = v === 'bandeja' ? vBandeja() : v === 'supervision' ? vSupervision() : v === 'dashboard' ? await vDashboard() : v === 'cargas' ? await vCargas() : v === 'horarios' ? await vHorarios() : v === 'historial' ? await vHistorial() : v === 'mapa' ? await vMapa() : v === 'rutas' ? await vRutas() : v === 'traslados' ? await vTraslados() : await vAdmin();
     botonesExcel();
   } catch (e) { $('app').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
@@ -482,6 +511,15 @@ document.addEventListener('click', async e => {
     if (t.id === 'dlimp') { $('dids').value = ''; S.dids = ''; $('dres').innerHTML = ''; S.ruta?.remove(); return; }
     if (t.id === 'rprop') { t.disabled = true; toast('Calculando rutas…'); S.rdata = await api(`/rutas?fecha=${$('fecha').value}&ciudad=${encodeURIComponent(S.rciudad)}`).finally(() => { t.disabled = false; }); return render(); }
     if (t.id === 'rxls') return excelRutas();
+    if (t.id === 'tr_ok') {
+      const b = { id: S.trasEd || undefined, tecnico: $('tr_tec').value, ciudad: $('tr_ciu').value, direccion: $('tr_dir').value, comuna: $('tr_com').value, desde: $('tr_des').value, hasta: $('tr_has').value, motivo: $('tr_mot').value };
+      t.disabled = true; await api('/traslados', { method: 'PUT', body: b }).finally(() => { t.disabled = false; });
+      toast('Traslado guardado y domicilio temporal ubicado en el mapa'); S.trasEd = null; S.rdata = null; return render();
+    }
+    if (t.id === 'tr_can') { S.trasEd = null; return render(); }
+    if (t.dataset.tred) { S.trasEd = +t.dataset.tred; render(); return window.scrollTo(0, 0); }
+    if (t.dataset.trdel) { if (!confirm('¿Borrar este traslado?')) return; await api('/traslados/' + t.dataset.trdel, { method: 'DELETE' }); S.rdata = null; toast('Traslado borrado'); return render(); }
+    if (t.dataset.trsug) { const [n, c] = t.dataset.trsug.split('|'); $('tr_tec').value = n; $('tr_ciu').value = c; $('tr_dir').focus(); window.scrollTo(0, 0); return toast('Completa el domicilio temporal y las fechas'); }
     if (t.id === 'hxls') { if (!S.hist?.length) return toast('No hay cambios para exportar'); return excelHistorial(); }
     if (t.id === 'dist') { const r = await api('/distribuir', { method: 'POST', body: { fecha: $('fecha').value } }); toast(`${r.asignadas} órdenes repartidas`); return render(); }
     if (t.id === 'xls') { const f = $('fecha').value; return excel(`CARGA ${fmtF(f).substring(0, 5).replace('-', '.')}.xlsx`, [['CARGA RM', S.ord.filter(o => o.zona === 'RM')], ['CARGA NORTE', S.ord.filter(o => o.zona === 'NORTE')]]); }

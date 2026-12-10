@@ -135,3 +135,6 @@ header h1{font-size:26px;border-left:1px solid #ffffff55;padding-left:14px}
 .clima .cd small{color:#c9d6ea;font-size:11px}.clima .ci{font-size:20px}.clima .note{color:#dbe4f0}
 @media(max-width:700px){.clima .cds{width:100%;justify-content:space-between}.clima .cs{font-size:24px}}
 .clima:empty{display:none}
+.tform{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px 14px}
+.tform label{display:grid;gap:4px;font-size:13px;color:var(--mut)}.tform .w2{grid-column:span 2}
+@media(max-width:600px){.tform .w2{grid-column:auto}}

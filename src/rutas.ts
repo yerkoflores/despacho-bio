@@ -71,7 +71,7 @@ export const esReparacion = (tipo: string) => /REPAR/i.test(norm(tipo || ''));
 export interface Tecnico { nombre: string; lat: number; lng: number; solo_reparaciones: number }
 export interface OrdenRuta { id_ofsc: string; lat: number; lng: number; tipo_actividad: string; bloque: string; duracion?: number | null }
 export interface Parada { id_ofsc: string; llegada: number; inicio: number; fin: number; viaje_min: number; viaje_km: number }
-export interface Ruta { tecnico: string; solo_reparaciones: boolean; salida: number; paradas: Parada[]; km: number; fin: number }
+export interface Ruta { tecnico: string; solo_reparaciones: boolean; salida: number; paradas: Parada[]; km: number; viaje_min: number; fin: number }
 export interface Propuesta { rutas: Ruta[]; sin_asignar: { id_ofsc: string; motivo: string }[]; minimo: number }
 
 /**
@@ -158,7 +158,7 @@ export function proponerRutas(tecnicos: Tecnico[], ordenes: OrdenRuta[], matriz:
   }
   return {
     rutas: rutas.map(r => ({ tecnico: tecnicos[r.t].nombre, solo_reparaciones: !!tecnicos[r.t].solo_reparaciones, salida,
-      paradas: r.paradas, km: Math.round(r.km * 10) / 10, fin: Math.round(r.hora) })),
+      paradas: r.paradas, km: Math.round(r.km * 10) / 10, viaje_min: r.paradas.reduce((t, p) => t + p.viaje_min, 0), fin: Math.round(r.hora) })),
     sin_asignar, minimo,
   };
 }
