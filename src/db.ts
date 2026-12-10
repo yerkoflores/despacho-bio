@@ -76,7 +76,7 @@ export async function distribuir(env: Env, fecha: string, usuario: string): Prom
   // El despacho trabaja HOY la agenda de mañana: los turnos que cuentan son los de hoy.
   const diaTurno = fecha > ahora.fecha ? ahora.fecha : fecha;
   const [ord, desp, tur, cfg, reg, gru] = await db.batch([
-    db.prepare('SELECT id_ofsc,zona,comuna,despacho,retirada FROM ordenes WHERE fecha_agenda=? AND en_wfm=1').bind(fecha),
+    db.prepare('SELECT id_ofsc,zona,comuna,despacho,retirada,tipo_actividad FROM ordenes WHERE fecha_agenda=? AND en_wfm=1').bind(fecha),
     db.prepare('SELECT nombre,zona,grupo,activo FROM despachos'),
     db.prepare('SELECT despacho,turno FROM horarios WHERE fecha=?').bind(diaTurno),
     db.prepare('SELECT turno,hora_inicio,hora_fin FROM config_turnos'),

@@ -68,6 +68,12 @@ describe('repartir', () => {
   const grupos = { IQUIQUE: 'NORTE-IQQ-ARI' };
   const ord = (id: string, zona: string, comuna: string, despacho: string | null = null) => ({ id_ofsc: id, zona, comuna, despacho, retirada: 0 });
 
+  it('solo reparte instalaciones; reparaciones y retiros quedan sin despacho', () => {
+    const r = repartir([{ ...ord('1', 'RM', 'MAIPU'), tipo_actividad: 'Instalación-Hogar-Fibra' }, { ...ord('2', 'RM', 'MAIPU'), tipo_actividad: 'Reparación-Hogar-Fibra' },
+      { ...ord('3', 'RM', 'MAIPU'), tipo_actividad: 'Retiro Equipos Bodega' }], despachos, turnos, config, grupos, 9 * 60);
+    expect([...r.keys()]).toEqual(['1']);
+  });
+
   it('antes de las 11 solo reparte a apertura', () => {
     const r = repartir([ord('1', 'RM', 'MAIPU'), ord('2', 'RM', 'MAIPU')], despachos, turnos, config, grupos, 9 * 60);
     expect([...r.values()]).toEqual(['KATHERINE', 'KATHERINE']);

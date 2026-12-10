@@ -142,7 +142,10 @@ export function tocaDescarga(d = new Date(), horas = [8, 10, 12, 14, 16, 18]): b
 // ---------- Reparto ----------
 
 export interface Despacho { nombre: string; zona: string; grupo: string; activo: number }
-export interface OrdenReparto { id_ofsc: string; zona: string; comuna: string; despacho: string | null; retirada: number }
+export interface OrdenReparto { id_ofsc: string; zona: string; comuna: string; despacho: string | null; retirada: number; tipo_actividad?: string }
+/** El despacho solo gestiona instalaciones; el resto (reparación, postventa, retiro, mantención) solo va a las rutas. */
+export const esInstalacion = (tipo: string) => /instal/i.test(tipo || '');
+export const SQL_INSTALACION = "tipo_actividad LIKE '%instal%'";
 export interface Grupo { nombre: string; zona: string; por_defecto: number; activo?: number }
 export const GRUPOS_BASE: Grupo[] = [
   { nombre: 'RM', zona: 'RM', por_defecto: 1 }, { nombre: 'NORTE-RESTO', zona: 'NORTE', por_defecto: 1 },
@@ -175,7 +178,8 @@ export function repartir(
   const cfg = new Map(config.map(c => [c.turno, c]));
   const activos = despachos.filter(d => d.activo);
   const carga = new Map<string, number>(activos.map(d => [d.nombre, 0]));
-  for (const o of ordenes) if (o.despacho && carga.has(o.despacho)) carga.set(o.despacho, carga.get(o.despacho)! + 1);
+  const inst = ordenes.filter(o => o.tipo_actividad === undefined || esInstalacion(o.tipo_actividad));
+  for (const o of inst) if (o.despacho && carga.has(o.despacho)) carga.set(o.despacho, carga.get(o.despacho)! + 1);
 
   const enTurnoAhora = (d: Despacho) => {
     const t = turnosHoy[d.nombre]; const c = t && cfg.get(t);
@@ -191,7 +195,7 @@ export function repartir(
   const prioridad = (d: Despacho) => (turnosHoy[d.nombre] === 'APERTURA' ? 0 : turnosHoy[d.nombre] === 'COMPLETO' ? 1 : 2);
 
   const res = new Map<string, string>();
-  for (const o of ordenes) {
+  for (const o of inst) {
     if (o.despacho || o.retirada) continue;
     const grupo = grupoDe(o);
     const c = candidatos(grupo);

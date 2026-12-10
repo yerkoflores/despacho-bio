@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Env } from './env';
 import { despachoPorNombre, usuarioDe, type Usuario } from './auth';
 import { distribuir, ingresarCarga, manana, registrarCierre, registrarError } from './db';
-import { AGENDADA, ahoraChile, inicioDiaChileUTC, esCerrada, esFinalizada, leerEstados, leerExport, sumarDias, tocaDescarga, type Celda } from './logic';
+import { AGENDADA, SQL_INSTALACION, esInstalacion, ahoraChile, inicioDiaChileUTC, esCerrada, esFinalizada, leerEstados, leerExport, sumarDias, tocaDescarga, type Celda } from './logic';
 import { descargarWFM } from './robot';
 import { CIUDADES, ciudadDe, km, proponerRutas, type OrdenRuta, type Tecnico } from './rutas';
 import { geocodificar, matrizViaje, recorrido } from './geo';
@@ -37,7 +37,8 @@ app.get('/api/ordenes', async c => {
   const fecha = c.req.query('fecha') || manana();
   let sql = 'SELECT * FROM ordenes WHERE fecha_agenda=?';
   const args: unknown[] = [fecha];
-  if (u.rol === 'DESPACHADOR') { sql += ' AND despacho=? AND gestionada=0 AND retirada=0'; args.push(u.despacho ?? '-'); }
+  // El despachador ve solo instalaciones (reparaciones, postventas, retiros, etc. van igual a las rutas); las gestionadas siguen visibles
+  if (u.rol === 'DESPACHADOR') { sql += ` AND despacho=? AND retirada=0 AND ${SQL_INSTALACION}`; args.push(u.despacho ?? '-'); }
   else if (u.zona) { sql += ' AND zona=?'; args.push(u.zona); }
   sql += ' ORDER BY zona, despacho, comuna, bloque';
   const r = await c.env.DB.prepare(sql).bind(...args).all();
@@ -51,13 +52,13 @@ app.patch('/api/ordenes/:id', async c => {
   const o = await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(id).first<Record<string, unknown>>();
   if (!o) return c.json({ error: 'Orden no encontrada' }, 404);
   if (u.rol === 'DESPACHADOR' && o.despacho !== u.despacho) return c.json({ error: 'La orden no está en tu bandeja' }, 403);
-  if (u.rol === 'DESPACHADOR' && o.gestionada) return c.json({ error: 'Esta orden ya fue gestionada. Para corregirla, pide a tu supervisor que te la devuelva.' }, 403);
+  if (u.rol === 'DESPACHADOR' && !esInstalacion(String(o.tipo_actividad || ''))) return c.json({ error: 'El despacho solo gestiona instalaciones' }, 403);
   if (u.rol === 'SUPERVISOR' && u.zona && o.zona !== u.zona) return c.json({ error: 'La orden es de otra zona' }, 403);
   const set: string[] = [], args: unknown[] = [];
   const cambiaEstado = typeof b.estado_coord === 'string' && ESTADOS.includes(b.estado_coord) && b.estado_coord !== o.estado_coord;
   if (cambiaEstado) {
     set.push('estado_coord=?'); args.push(b.estado_coord);
-    // Gestionada = tiene un estado distinto de PENDIENTE; sale de la bandeja del despachador
+    // Gestionada = tiene un estado distinto de PENDIENTE (queda en la bandeja; cada cambio va al historial)
     if (b.estado_coord === 'PENDIENTE') set.push('gestionada=0', 'gestion_ts=NULL', 'gestion_por=NULL');
     else { set.push("gestionada=1", "gestion_ts=datetime('now')", 'gestion_por=?'); args.push(u.email); }
   }
@@ -103,7 +104,7 @@ app.post('/api/ordenes/:id/devolver', requiere('SUPERVISOR'), async c => {
 // Resumen de la gestión del despachador (lo que ya salió de su bandeja)
 app.get('/api/mis-gestiones', async c => {
   const u = c.get('u'); const fecha = c.req.query('fecha') || manana();
-  const r = await c.env.DB.prepare('SELECT estado_coord, COUNT(*) n FROM ordenes WHERE fecha_agenda=? AND despacho=? AND gestionada=1 GROUP BY estado_coord')
+  const r = await c.env.DB.prepare('SELECT estado_coord, COUNT(*) n FROM ordenes WHERE fecha_agenda=? AND despacho=? AND gestionada=1 AND ' + SQL_INSTALACION + ' GROUP BY estado_coord')
     .bind(fecha, u.despacho ?? '-').all();
   return c.json(r.results);
 });

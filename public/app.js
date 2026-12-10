@@ -27,7 +27,6 @@ const VISTAS = [
 async function cargarOrdenes() {
   S.ord = await api('/ordenes?fecha=' + $('fecha').value);
   if (nivel() >= 2 && !S.desp.length) S.desp = await api('/m/despachos');
-  if (nivel() < 2) S.gest = await api('/mis-gestiones?fecha=' + $('fecha').value);
 }
 async function sync() {
   try {
@@ -54,16 +53,19 @@ function kpis(L) {
 
 // ---------- Bandeja ----------
 function vBandeja() {
-  const sup = nivel() >= 2;
-  const L = S.ord.filter(o => (!S.fd || (S.fd === '-' ? !o.despacho : o.despacho === S.fd)) &&
+  const sup = nivel() >= 2, ft = S.ft || 'INST';
+  const B = sup && ft === 'TODAS' ? S.ord : S.ord.filter(o => /instal/i.test(o.tipo_actividad || ''));
+  const L = B.filter(o => (!S.fd || (S.fd === '-' ? !o.despacho : o.despacho === S.fd)) &&
     (S.f === 'TODOS' || o.estado_coord === S.f) &&
     (!S.fg || (S.fg === 'GEST' ? (o.gestionada || o.retirada) : !(o.gestionada || o.retirada))) &&
     (!S.q || `${o.id_ofsc} ${o.comuna} ${o.cliente} ${o.direccion} ${o.telefono}`.toLowerCase().includes(S.q.toLowerCase())));
-  const gest = (S.gest || []).reduce((t, x) => t + x.n, 0);
-  return `${sup ? kpis(S.ord) : `<div class="kpis"><div class="kpi"><b class="big">${S.ord.length}</b><span>Por gestionar</span></div>
-  <div class="kpi"><b class="big">${gest}</b><span>Ya gestionadas</span></div>
-  ${(S.gest || []).sort((a, b) => b.n - a.n).slice(0, 4).map(x => `<div class="kpi"><b class="big">${x.n}</b><span>${esc(x.estado_coord.toLowerCase())}</span></div>`).join('')}</div>`}
+  const porEst = {}; B.forEach(o => { if (o.estado_coord !== 'PENDIENTE') porEst[o.estado_coord] = (porEst[o.estado_coord] || 0) + 1; });
+  return `${sup ? kpis(B) : `<div class="kpis"><div class="kpi"><b class="big">${B.length}</b><span>Instalaciones</span></div>
+  <div class="kpi hl"><b class="big">${B.filter(o => o.estado_coord === 'PENDIENTE').length}</b><span>Por gestionar</span></div>
+  <div class="kpi"><b class="big">${B.filter(o => o.estado_coord !== 'PENDIENTE').length}</b><span>Ya gestionadas</span></div>
+  ${Object.entries(porEst).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([e, n]) => `<div class="kpi"><b class="big">${n}</b><span>${esc(e.toLowerCase())}</span></div>`).join('')}</div>`}
   <div class="row"><h2>${sup ? 'Bandeja general' : 'Mi bandeja · ' + esc(S.me.despacho || '')}</h2>
+  ${sup ? `<select id="ft" aria-label="Tipo de actividad"><option value="INST">Solo instalaciones</option><option value="TODAS" ${ft === 'TODAS' ? 'selected' : ''}>Todas las actividades</option></select>` : ''}
   ${sup ? `<select id="fg" aria-label="Gestión"><option value="">Todas</option><option value="POR" ${S.fg === 'POR' ? 'selected' : ''}>Por gestionar</option><option value="GEST" ${S.fg === 'GEST' ? 'selected' : ''}>Gestionadas</option></select>` : ''}
   ${sup ? `<select id="fd" aria-label="Despacho"><option value="">Todos los despachos</option><option value="-" ${S.fd === '-' ? 'selected' : ''}>Sin despacho</option>${S.desp.map(d => `<option ${d.nombre === S.fd ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select>` : ''}
   <select id="f" aria-label="Estado">${['TODOS', ...S.me.estados].map(e => `<option ${e === S.f ? 'selected' : ''}>${e}</option>`).join('')}</select>
@@ -80,10 +82,10 @@ function vBandeja() {
    ${sup ? `<td><select data-id="${esc(o.id_ofsc)}" data-k="despacho" aria-label="Despacho"><option value="">Sin asignar</option>${S.desp.filter(d => d.zona === o.zona && d.activo).map(d => `<option ${d.nombre === o.despacho ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select></td>` : ''}
    <td><select data-id="${esc(o.id_ofsc)}" data-k="estado_coord" aria-label="Estado">${S.me.estados.map(e => `<option ${e === o.estado_coord ? 'selected' : ''}>${e}</option>`).join('')}</select></td>
    <td><input data-id="${esc(o.id_ofsc)}" data-k="observaciones" value="${esc(o.observaciones)}" placeholder="Nota de la llamada" aria-label="Observaciones"></td>
-   ${sup ? `<td style="white-space:nowrap">${o.gestionada || o.retirada ? `<span class="note">${o.retirada ? 'Retirada' : 'Gestionada'} ${esc(hCL(o.gestion_ts))}</span><br><button class="btn alt" data-dev="${esc(o.id_ofsc)}" ${o.despacho ? '' : 'disabled title="Sin despacho asignado"'}>Devolver</button>` : '<span class="note">Por gestionar</span>'}</td>` : ''}</tr>`).join('')
-   || `<tr><td colspan="11" class="note">${S.ord.length ? 'No hay órdenes con ese filtro.' : 'No hay órdenes para esta fecha.'}</td></tr>`}
+   ${sup ? `<td style="white-space:nowrap">${o.gestionada || o.retirada ? `<span class="note">${o.retirada ? 'Retirada' : 'Gestionada'} ${esc(hCL(o.gestion_ts))}</span>${/instal/i.test(o.tipo_actividad || '') ? '' : `<br><span class="note">${esc(o.tipo_actividad)} (solo ruta)</span>`}` : `<span class="note">${/instal/i.test(o.tipo_actividad || '') ? 'Por gestionar' : esc(o.tipo_actividad) + ' (solo ruta)'}</span>`}</td>` : ''}</tr>`).join('')
+   || `<tr><td colspan="11" class="note">${B.length ? 'No hay órdenes con ese filtro.' : 'No hay órdenes para esta fecha.'}</td></tr>`}
   </tbody></table></div>
-  <p class="note">${sup ? 'Una orden queda gestionada cuando el despachador le pone un estado distinto de PENDIENTE y sale de su bandeja. Con Devolver vuelve a su bandeja para corregirla; queda registrado en Historial estados.' : 'Escribe primero la observación y luego elige el estado: al cambiar el estado la orden queda gestionada y sale de tu bandeja. Si te equivocaste, pide a tu supervisor que te la devuelva.'} Las filas atenuadas ya no aparecen en WFM.</p>`;
+  <p class="note">${sup ? 'El despacho gestiona solo instalaciones; reparaciones, postventas, retiros y mantenciones no se reparten a los despachadores pero sí entran en las Rutas. Una orden queda gestionada cuando tiene un estado distinto de PENDIENTE; sigue visible y cada cambio queda en Historial estados.' : 'Aquí ves tus instalaciones. Escribe la observación y elige el estado: la orden queda gestionada pero sigue en tu bandeja, y cada cambio queda en el historial. Puedes corregirla cuando quieras.'} Las filas atenuadas ya no aparecen en WFM.</p>`;
 }
 
 // ---------- Supervisión ----------
@@ -483,6 +485,7 @@ document.addEventListener('change', async e => {
     if (t.id === 'f') { S.f = t.value; return render(); }
     if (t.id === 'fd') { S.fd = t.value; return render(); }
     if (t.id === 'fg') { S.fg = t.value; return render(); }
+    if (t.id === 'ft') { S.ft = t.value; return render(); }
     if (t.id === 'z') { S.z = t.value; return render(); }
     if (t.id === 'dd' || t.id === 'dh') { S[t.id] = t.value; if (S.dd > S.dh) S.dh = S.dd; return render(); }
     if (t.id === 'dz') { S.dz = t.value; return render(); }
@@ -494,7 +497,8 @@ document.addEventListener('change', async e => {
     if (t.dataset.k === 'estado_coord' && nivel() < 2) {
       const id = t.dataset.id, obs = document.querySelector(`input[data-k="observaciones"][data-id="${CSS.escape(id)}"]`);
       await patch(id, { estado_coord: t.value, observaciones: obs ? obs.value : undefined });
-      if (t.value !== 'PENDIENTE') { S.ord = S.ord.filter(x => x.id_ofsc !== id); S.gest = await api('/mis-gestiones?fecha=' + $('fecha').value); toast(`Orden ${id} gestionada como ${t.value}. Salió de tu bandeja.`); }
+      const o = S.ord.find(x => x.id_ofsc === id); if (o) o.estado_coord = t.value;
+      toast(`Orden ${id}: ${t.value}. Quedó registrado en el historial.`);
       return render();
     }
     if (t.dataset.k === 'observaciones' && !S.ord.some(x => x.id_ofsc === t.dataset.id)) return;   // ya gestionada (se envió con el estado)
