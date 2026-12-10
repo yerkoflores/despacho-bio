@@ -314,6 +314,7 @@ async function correrRobot(env: Env, quien: string) {
       acts.push(...r.actividades.filter(x => x.fecha_agenda === fecha).map(x => ({ ...x, zona })));
     }
     const res = await ingresarCarga(env, 'ROBOT', archivos.length, leidas, desc, acts, quien);
+    await guardarColumnas(env, archivos).catch(() => undefined);
     let cierres = 0;
     for (const a of archivos) cierres += await registrarCierre(env, leerEstados(a.filas));
     // Cierre del día anterior (finalizadas / no realizadas) para medir efectividad
@@ -324,6 +325,24 @@ async function correrRobot(env: Env, quien: string) {
     await registrarError(env, 'ROBOT', String((e as Error).stack || e));
     throw e;
   }
+}
+
+/** Guarda los encabezados del export WFM (para mapear ubicación, duración y horarios). */
+async function guardarColumnas(env: Env, archivos: { nombre: string; filas: Celda[][] }[]) {
+  const VER = /coord|latit|longit|geo|duraci|inicio|fin|hora|ventana|viaje|recurso|tecnico|técnico|secuen|posici/i;
+  const lote: D1PreparedStatement[] = [];
+  for (const a of archivos) {
+    const grupo = a.nombre.replace(/_\d{4}-\d{2}-\d{2}.*$/, '');
+    lote.push(env.DB.prepare('DELETE FROM wfm_columnas WHERE archivo=?').bind(grupo));
+    const [cab = [], ...filas] = a.filas;
+    cab.forEach((h, i) => {
+      const nombre = String(h ?? '').trim(); if (!nombre) return;
+      const llenas = filas.filter(f => f[i] != null && String(f[i]).trim() !== '').length;
+      const ej = VER.test(nombre) ? String(filas.find(f => f[i] != null && String(f[i]).trim() !== '')?.[i] ?? '').substring(0, 60) : null;
+      lote.push(env.DB.prepare('INSERT INTO wfm_columnas (archivo,idx,nombre,llenas,ejemplo) VALUES (?,?,?,?,?)').bind(grupo, i, nombre, llenas, ej));
+    });
+  }
+  for (let i = 0; i < lote.length; i += 80) await env.DB.batch(lote.slice(i, i + 80));
 }
 
 /** Descarga programada: si falla reintenta una vez a los 2 minutos y, si vuelve a fallar, avisa por correo a los administradores. */
