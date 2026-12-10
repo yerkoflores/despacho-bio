@@ -162,7 +162,7 @@ async function vHorarios() {
 
 // ---------- Administración ----------
 const MAESTROS = {
-  usuarios: { t: 'Usuarios y roles', pk: 'email', cols: [['email', 'Correo'], ['nombre', 'Nombre'], ['rol', 'Rol', ['DESPACHADOR', 'SUPERVISOR', 'ADMIN']], ['despacho', 'Despacho (si es despachador)'], ['zona', 'Zona (supervisor)', ['', 'RM', 'NORTE']], ['activo', 'Activo', ['1', '0']]] },
+  usuarios: { t: 'Usuarios y roles', pk: 'email', cols: [['email', 'Correo'], ['nombre', 'Nombre'], ['rol', 'Rol', ['DESPACHADOR', 'SUPERVISOR', 'ADMIN']], ['despacho', 'Despacho (si es despachador)', () => ['', ...S.despAdm.map(d => d.nombre)]], ['zona', 'Zona (supervisor)', ['', 'RM', 'NORTE']], ['activo', 'Activo', ['1', '0']]] },
   grupos: { t: 'Grupos de reparto', pk: 'nombre', cols: [['nombre', 'Grupo'], ['zona', 'Zona', ['RM', 'NORTE']], ['por_defecto', 'Por defecto de la zona', ['0', '1']], ['descripcion', 'Descripción'], ['activo', 'Activo', ['1', '0']]] },
   despachos: { t: 'Despachos', pk: 'nombre', cols: [['nombre', 'Nombre'], ['grupo', 'Grupo', () => S.grupos.map(g => g.nombre)], ['zona', 'Zona (la define el grupo)', null, true], ['supervisor', 'Supervisor'], ['activo', 'Activo', ['1', '0']]] },
   reglas: { t: 'Reglas de zona (comuna → grupo)', pk: 'comuna', cols: [['comuna', 'Comuna'], ['grupo', 'Grupo', () => S.grupos.map(g => g.nombre)], ['aislada', 'Comuna aislada', ['0', '1']]] },
@@ -180,13 +180,14 @@ async function vAdmin() {
   const m = S.maestro || 'usuarios', def = MAESTROS[m];
   const [rows, est, grupos] = await Promise.all([api('/m/' + m), api('/estado').catch(() => ({})), api('/m/grupos')]);
   S.grupos = grupos;
+  if (m === 'usuarios' || m === 'despachos') S.despAdm = await api('/m/despachos');
   const sinDef = ['RM', 'NORTE'].filter(z => !grupos.some(g => g.zona === z && +g.por_defecto && +g.activo));
   return `<div class="row"><h2>Administración</h2>${Object.entries(MAESTROS).map(([k, v]) => `<button class="btn ${k === m ? '' : 'alt'}" data-mae="${k}">${v.t.split(' (')[0]}</button>`).join('')}<button class="btn alt" id="aud">Auditoría</button></div>
   ${m === 'usuarios' && !est.correo ? '<div class="err">El envío de invitaciones por correo aún no está configurado. Mientras tanto, envía el enlace de la plataforma a cada persona.</div>' : ''}
   ${sinDef.length ? `<div class="err">La zona ${sinDef.join(' y ')} no tiene grupo por defecto: las comunas sin regla de esa zona no se repartirán. Marca uno en Grupos.</div>` : ''}
   ${!est.robot ? '<div class="err">El robot WFM aún no tiene usuario y clave: la descarga automática no correrá hasta configurarlos.</div>' : ''}
   <div class="panel scroll"><h2 style="margin:0 0 8px;font-size:24px">${def.t}</h2><table class="stack"><thead><tr>${def.cols.map(c => `<th>${c[1]}</th>`).join('')}<th></th></tr></thead><tbody>
-  ${rows.map((r, i) => `<tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, r[c[0]], `m${i}_${j}`)}</td>`).join('')}<td style="white-space:nowrap"><button class="btn" data-save="${i}">Guardar</button> ${m === 'usuarios' ? `<button class="btn alt" data-inv="${esc(r.email)}">Invitar</button> ` : ''}<button class="btn alt" data-del="${esc(r[def.pk])}">Borrar</button></td></tr>`).join('')}
+  ${rows.map((r, i) => `<tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, r[c[0]], `m${i}_${j}`)}</td>`).join('')}<td style="white-space:nowrap"><button class="btn" data-save="${i}">Guardar</button> ${m === 'usuarios' ? `<button class="btn alt" data-inv="${esc(r.email)}">Invitar</button> ` : ''}${m === 'despachos' ? `<button class="btn alt" data-unif="${esc(r.nombre)}">Unificar en…</button> ${+r.activo ? `<button class="btn alt" data-lib="${esc(r.nombre)}">Sacar del reparto</button> ` : ''}` : ''}<button class="btn alt" data-del="${esc(r[def.pk])}">Borrar</button></td></tr>`).join('')}
   <tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, '', `mN_${j}`)}</td>`).join('')}<td><button class="btn" data-save="N">Agregar</button></td></tr>
   </tbody></table></div>
   <p class="note">Grupos actuales: ${grupos.map(g => `${esc(g.nombre)} (${g.zona}${+g.por_defecto ? ', por defecto' : ''}${+g.activo ? '' : ', inactivo'})`).join(' · ')}. Cada orden va al grupo de la regla de su comuna; si su comuna no tiene regla, al grupo por defecto de su zona. Para crear un grupo nuevo: agrégalo en Grupos, asígnale despachos y crea las reglas de comuna que lo alimentan. Solo entra a la plataforma quien está activo en Usuarios.</p>`;
@@ -379,6 +380,53 @@ async function vDashboard() {
   <p class="note">Agendadas = confirmadas o adelantadas. No agendadas = el resto, incluidas las retiradas de bandeja. Finalizadas = completadas en WFM; no realizadas = cerradas sin completar (no realizada, cancelada, suspendida). Efectividad = finalizadas agendadas / agendadas. El cierre se baja solo de WFM cada mañana para el día anterior; las fechas futuras aparecen "sin cierre".</p></div>`;
 }
 
+// ---------- Exportar cualquier tabla a Excel ----------
+function exportarTabla(btn) {
+  const tabla = btn.closest('.xlsw').querySelector('table'); if (!tabla) return;
+  const filas = [...tabla.rows].map(tr => [...tr.cells].map(td => {
+    const c = td.querySelector('select,input,textarea');
+    if (c) return c.tagName === 'SELECT' ? c.options[c.selectedIndex]?.text ?? '' : c.value;
+    const v = td.innerText.replace(/\s*\n\s*/g, ' ').trim(); return /^-?\d+([.,]\d+)?$/.test(v) ? Number(v.replace(',', '.')) : v;
+  })).filter(f => f.some(v => v !== ''));
+  const nombre = (btn.dataset.xls || document.querySelector('#app h2')?.innerText || 'tabla').replace(/[\\/:*?"<>|]/g, '').substring(0, 60);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(filas), nombre.substring(0, 31));
+  XLSX.writeFile(wb, `${nombre} ${fmtF($('fecha').value)}.xlsx`);
+}
+function botonesExcel() {
+  for (const tb of $('app').querySelectorAll('table')) {
+    if (tb.closest('.xlsw') || tb.closest('.gantt')) continue;
+    const titulo = tb.closest('.panel')?.querySelector('h2')?.innerText || '';
+    const w = document.createElement('div'); w.className = 'xlsw';
+    tb.parentNode.insertBefore(w, tb);
+    w.innerHTML = `<div class="xlsb"><button class="btn alt xs" data-xls="${esc(titulo)}" title="Descargar esta tabla en Excel">Exportar a Excel</button></div>`;
+    w.appendChild(tb);
+  }
+}
+
+// ---------- Clima ----------
+const CLIMA_CIUDADES = { 'Santiago': [-33.45, -70.65], 'Arica': [-18.478, -70.304], 'Iquique': [-20.235, -70.137], 'Alto Hospicio': [-20.27, -70.1], 'Pozo Almonte': [-20.256, -69.786], 'Antofagasta': [-23.63, -70.395], 'Calama': [-22.457, -68.925], 'Mejillones': [-23.1, -70.45], 'Tocopilla': [-22.09, -70.198], 'Copiapó': [-27.366, -70.332], 'Vallenar': [-28.576, -70.759] };
+const WMO = c => c === 0 ? ['☀️', 'Despejado'] : c <= 2 ? ['🌤️', 'Parcialmente nublado'] : c === 3 ? ['☁️', 'Nublado'] : c <= 48 ? ['🌫️', 'Neblina'] : c <= 57 ? ['🌦️', 'Llovizna'] : c <= 67 ? ['🌧️', 'Lluvia'] : c <= 77 ? ['🌨️', 'Nieve'] : c <= 82 ? ['🌧️', 'Chubascos'] : ['⛈️', 'Tormenta'];
+async function clima() {
+  const el = $('clima'); if (!el) return;
+  let ciudad; try { ciudad = localStorage.getItem('clima') } catch { }
+  ciudad = CLIMA_CIUDADES[ciudad] ? ciudad : (S.me.zona === 'NORTE' ? 'Antofagasta' : 'Santiago');
+  const ahora = new Date(), h = +ahora.toLocaleString('es-CL', { timeZone: 'America/Santiago', hour: 'numeric', hour12: false });
+  const saludo = h < 12 ? 'Buenos días' : h < 20 ? 'Buenas tardes' : 'Buenas noches';
+  const fechaTxt = ahora.toLocaleDateString('es-CL', { timeZone: 'America/Santiago', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const izq = `<div><div class="cf">${esc(fechaTxt.charAt(0).toUpperCase() + fechaTxt.slice(1))}</div><div class="cs">${saludo}, ${esc(S.me.nombre.split(' ')[0])}</div></div>`;
+  el.innerHTML = izq + '<div class="cw note">Cargando clima…</div>';
+  try {
+    const [la, lo] = CLIMA_CIUDADES[ciudad];
+    const d = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${la}&longitude=${lo}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=America%2FSantiago&forecast_days=5`).then(r => r.json());
+    const [ic, tx] = WMO(d.current.weather_code);
+    const dias = d.daily.time.map((f, i) => { const [di] = WMO(d.daily.weather_code[i]); const n = i ? new Date(f + 'T12:00:00').toLocaleDateString('es-CL', { weekday: 'short' }).replace('.', '') : 'Hoy';
+      return `<div class="cd"><b>${esc(n.charAt(0).toUpperCase() + n.slice(1, 3))}</b><span class="ci">${di}</span><span>${Math.round(d.daily.temperature_2m_max[i])}° <small>${Math.round(d.daily.temperature_2m_min[i])}°</small></span><small>💧${d.daily.precipitation_probability_max[i] ?? 0}%</small></div>`; }).join('');
+    el.innerHTML = izq + `<div class="cw"><select id="climac" aria-label="Ciudad del clima">${Object.keys(CLIMA_CIUDADES).map(c => `<option ${c === ciudad ? 'selected' : ''}>${c}</option>`).join('')}</select>
+      <span class="cig">${ic}</span><div><b class="ct">${Math.round(d.current.temperature_2m)}°</b><div class="cx">${tx} · sensación ${Math.round(d.current.apparent_temperature)}°<br>Humedad ${d.current.relative_humidity_2m}% · Viento ${Math.round(d.current.wind_speed_10m)} km/h</div></div><div class="cds">${dias}</div></div>`;
+  } catch { el.innerHTML = izq + '<div class="cw note">No se pudo cargar el clima.</div>'; }
+}
+
 // ---------- Render y eventos ----------
 async function render() {
   const v = S.vista;
@@ -386,6 +434,7 @@ async function render() {
   try {
     if (v === 'bandeja' || v === 'supervision') await cargarOrdenes();
     $('app').innerHTML = v === 'bandeja' ? vBandeja() : v === 'supervision' ? vSupervision() : v === 'dashboard' ? await vDashboard() : v === 'cargas' ? await vCargas() : v === 'horarios' ? await vHorarios() : v === 'historial' ? await vHistorial() : v === 'mapa' ? await vMapa() : v === 'rutas' ? await vRutas() : await vAdmin();
+    botonesExcel();
   } catch (e) { $('app').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 function ruta() {
@@ -409,6 +458,7 @@ document.addEventListener('change', async e => {
     if (t.id === 'dd' || t.id === 'dh') { S[t.id] = t.value; if (S.dd > S.dh) S.dh = S.dd; return render(); }
     if (t.id === 'dz') { S.dz = t.value; return render(); }
     if (t.id === 'ciudad') { S.ciudad = t.value; return render(); }
+    if (t.id === 'climac') { try { localStorage.setItem('clima', t.value); } catch { } return clima(); }
     if (t.id === 'rciudad') { S.rciudad = t.value; S.rdata = null; return render(); }
     if (['hd', 'hh', 'hz', 'hdp', 'hes', 'hid', 'hac'].includes(t.id)) { S[t.id] = t.value.trim(); if (S.hd > S.hh) S.hh = S.hd; return render(); }
     if (t.id === 'file') return await subir(t.files);
@@ -463,6 +513,18 @@ document.addEventListener('click', async e => {
       const r = await api('/m/' + m, { method: 'PUT', body: row });
       toast(r.invitacion === 'enviada' ? `Usuario creado e invitación enviada a ${row.email}` : r.invitacion ? `Usuario creado. Invitación no enviada: ${r.invitacion}` : 'Guardado'); if (m === 'despachos' || m === 'grupos') S.desp = []; return render();
     }
+    if (t.dataset.unif) {
+      $('dlgc').innerHTML = `<h2 style="margin:0 0 8px">Unificar ${esc(t.dataset.unif)}</h2><p>Todas sus órdenes, horarios, usuarios e historial pasan al despacho que elijas, y ${esc(t.dataset.unif)} se borra.</p>
+        <select id="unifa" style="width:100%">${S.despAdm.filter(d => d.nombre !== t.dataset.unif).map(d => `<option>${esc(d.nombre)}</option>`).join('')}</select>
+        <p style="margin-top:12px"><button class="btn" data-unifok="${esc(t.dataset.unif)}">Unificar</button></p>`;
+      return $('dlg').showModal();
+    }
+    if (t.dataset.unifok) { const r = await api('/despachos/fusionar', { method: 'POST', body: { de: t.dataset.unifok, a: $('unifa').value } }); $('dlg').close(); S.desp = []; toast(`Unificado: ${r.ordenes} órdenes pasaron a ${$('unifa').value}`); return render(); }
+    if (t.dataset.lib) {
+      if (!confirm(`¿Sacar a ${t.dataset.lib} del reparto? Queda inactivo y sus órdenes por gestionar se reparten entre los despachos de su grupo según turno.`)) return;
+      const r = await api('/despachos/liberar', { method: 'POST', body: { nombre: t.dataset.lib } }); S.desp = []; toast(`${r.liberadas} órdenes liberadas, ${r.asignadas} repartidas`); return render();
+    }
+    if (t.dataset.xls !== undefined) return exportarTabla(t);
     if (t.dataset.inv) { await api(`/usuarios/${encodeURIComponent(t.dataset.inv)}/invitar`, { method: 'POST' }); return toast(`Invitación enviada a ${t.dataset.inv}`); }
     if (t.dataset.del) { const m = S.maestro || 'usuarios'; await api(`/m/${m}/${encodeURIComponent(t.dataset.del)}`, { method: 'DELETE' }); toast('Borrado'); return render(); }
     if (t.dataset.hist) {
@@ -482,7 +544,7 @@ document.addEventListener('click', async e => {
 let qt; document.addEventListener('input', e => {
   if (e.target.id !== 'q') return;
   S.q = e.target.value; clearTimeout(qt);
-  qt = setTimeout(() => { $('app').innerHTML = vBandeja(); const q = $('q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250);
+  qt = setTimeout(() => { $('app').innerHTML = vBandeja(); botonesExcel(); const q = $('q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250);
 });
 document.addEventListener('dragover', e => { if (e.target.closest?.('#drop')) { e.preventDefault(); $('drop').classList.add('on'); } });
 document.addEventListener('drop', e => { if (e.target.closest?.('#drop')) { e.preventDefault(); $('drop').classList.remove('on'); subir(e.dataTransfer.files).catch(fail); } });
@@ -493,6 +555,6 @@ window.addEventListener('hashchange', ruta);
   catch (e) { $('app').innerHTML = `<div class="err">${esc(e.message)}</div>`; $('who').textContent = ''; return; }
   $('who').textContent = `${S.me.nombre} · ${S.me.rol.toLowerCase()}`;
   $('fecha').value = S.me.manana;
-  sync(); ruta();
+  sync(); ruta(); clima(); setInterval(clima, 30 * 60 * 1000);
 })();
 }

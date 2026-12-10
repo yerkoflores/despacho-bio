@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Env } from './env';
-import { usuarioDe, type Usuario } from './auth';
+import { despachoPorNombre, usuarioDe, type Usuario } from './auth';
 import { distribuir, ingresarCarga, manana, registrarCierre, registrarError } from './db';
 import { AGENDADA, ahoraChile, inicioDiaChileUTC, esCerrada, esFinalizada, leerEstados, leerExport, sumarDias, tocaDescarga, type Celda } from './logic';
 import { descargarWFM } from './robot';
@@ -185,6 +185,8 @@ app.put('/api/m/:t', requiere('ADMIN'), async c => {
     if (!['RM', 'NORTE'].includes(String(row.zona))) return c.json({ error: 'La zona del grupo debe ser RM o NORTE' }, 400);
     row.por_defecto = Number(row.por_defecto) ? 1 : 0; row.activo = Number(row.activo ?? 1) ? 1 : 0;
   }
+  if (tabla === 'usuarios' && row.rol === 'DESPACHADOR' && !row.despacho) row.despacho = await despachoPorNombre(c.env, String(row.nombre || ''));
+  if (tabla === 'usuarios' && row.rol !== 'DESPACHADOR') row.despacho = null;
   if (tabla === 'tecnicos') {
     row.nombre = norm(String(row.nombre));
     row.solo_reparaciones = Number(row.solo_reparaciones) ? 1 : 0; row.activo = Number(row.activo ?? 1) ? 1 : 0;
@@ -221,6 +223,40 @@ app.delete('/api/m/:t/:pk', requiere('ADMIN'), async c => {
   await c.env.DB.prepare(`DELETE FROM ${t.tabla ?? c.req.param('t')} WHERE ${t.pk}=?`).bind(c.req.param('pk')).run();
   await audit(c.env, c.get('u'), 'BORRAR_' + c.req.param('t').toUpperCase(), null, { pk: c.req.param('pk') });
   return c.json({ ok: true });
+});
+
+// ---------- Despachos: fusionar duplicados y sacar a alguien del reparto ----------
+// Pasa todo lo de un despacho a otro (órdenes, horarios, usuarios, historial) y borra el primero.
+app.post('/api/despachos/fusionar', requiere('ADMIN'), async c => {
+  const { de, a } = await c.req.json<{ de: string; a: string }>();
+  if (!de || !a || de === a) return c.json({ error: 'Indica el despacho a unificar y el que queda' }, 400);
+  if (!await c.env.DB.prepare('SELECT 1 FROM despachos WHERE nombre=?').bind(a).first()) return c.json({ error: `No existe el despacho ${a}` }, 400);
+  const db = c.env.DB;
+  const r = await db.batch([
+    db.prepare('UPDATE ordenes SET despacho=? WHERE despacho=?').bind(a, de),
+    db.prepare('UPDATE OR IGNORE horarios SET despacho=? WHERE despacho=?').bind(a, de),
+    db.prepare('DELETE FROM horarios WHERE despacho=?').bind(de),
+    db.prepare('UPDATE usuarios SET despacho=? WHERE despacho=?').bind(a, de),
+    db.prepare('UPDATE cambios_estado SET despacho=? WHERE despacho=?').bind(a, de),
+    db.prepare('DELETE FROM despachos WHERE nombre=?').bind(de),
+  ]);
+  await audit(c.env, c.get('u'), 'FUSIONAR_DESPACHO', null, { de, a, ordenes: r[0].meta.changes });
+  return c.json({ ok: true, ordenes: r[0].meta.changes });
+});
+
+// Saca a un despacho del reparto: queda inactivo y sus órdenes por gestionar se reparten entre los de su grupo según turno.
+app.post('/api/despachos/liberar', requiere('ADMIN'), async c => {
+  const { nombre } = await c.req.json<{ nombre: string }>();
+  const hoy = ahoraChile().fecha, db = c.env.DB;
+  const fechas = (await db.prepare('SELECT DISTINCT fecha_agenda f FROM ordenes WHERE despacho=? AND gestionada=0 AND retirada=0 AND fecha_agenda>=?').bind(nombre, hoy).all<{ f: string }>()).results.map(x => x.f);
+  const r = await db.batch([
+    db.prepare('UPDATE despachos SET activo=0 WHERE nombre=?').bind(nombre),
+    db.prepare('UPDATE ordenes SET despacho=NULL WHERE despacho=? AND gestionada=0 AND retirada=0 AND fecha_agenda>=?').bind(nombre, hoy),
+  ]);
+  let asignadas = 0;
+  for (const f of fechas) asignadas += await distribuir(c.env, f, c.get('u').email);
+  await audit(c.env, c.get('u'), 'LIBERAR_DESPACHO', null, { nombre, liberadas: r[1].meta.changes, asignadas });
+  return c.json({ liberadas: r[1].meta.changes, asignadas });
 });
 
 // ---------- Técnicos, mapas y rutas ----------

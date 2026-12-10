@@ -38,6 +38,20 @@ export async function usuarioDe(req: Request, env: Env): Promise<Usuario | null>
     email = req.headers.get('X-Dev-Email') || env.DEV_EMAIL;
   }
   if (!email) return null;
-  return env.DB.prepare('SELECT email,nombre,rol,despacho,zona FROM usuarios WHERE lower(email)=? AND activo=1')
+  const u = await env.DB.prepare('SELECT email,nombre,rol,despacho,zona FROM usuarios WHERE lower(email)=? AND activo=1')
     .bind(email.toLowerCase()).first<Usuario>();
+  if (u && u.rol === 'DESPACHADOR' && !u.despacho) {
+    // Despachador sin despacho vinculado: se vincula solo con el despacho del mismo nombre
+    u.despacho = await despachoPorNombre(env, u.nombre);
+    if (u.despacho) await env.DB.prepare('UPDATE usuarios SET despacho=? WHERE lower(email)=?').bind(u.despacho, u.email.toLowerCase()).run();
+  }
+  return u;
+}
+
+const normN = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toUpperCase();
+export async function despachoPorNombre(env: Env, nombre: string): Promise<string | null> {
+  const ds = (await env.DB.prepare('SELECT nombre FROM despachos WHERE activo=1').all<{ nombre: string }>()).results;
+  const n = normN(nombre || '');
+  return ds.find(d => normN(d.nombre) === n)?.nombre
+    ?? ds.find(d => n.split(' ').length >= 2 && normN(d.nombre).split(' ').slice(0, 2).join(' ') === n.split(' ').slice(0, 2).join(' '))?.nombre ?? null;
 }
