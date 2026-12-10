@@ -40,7 +40,7 @@ export async function ingresarCarga(env: Env, origen: 'ROBOT' | 'MANUAL', archiv
       en_wfm=1, carga_id=excluded.carga_id, actualizado=datetime('now')`;
   const stmt = db.prepare(sql);
   const lote: D1PreparedStatement[] = acts.map(a => stmt.bind(a.id_ofsc, ...cols.map(c => a[c] ?? (c === 'lat' || c === 'lng' || c === 'duracion_min' ? null : '')),
-    a.fecha_agenda > hoy ? 'DIA SIGUIENTE' : 'MISMO DIA', aisladas.has(a.comuna) ? 1 : 0, cargaId));
+    a.fecha_agenda > sumarDias(hoy, 1) ? 'FUTURA' : a.fecha_agenda > hoy ? 'DIA SIGUIENTE' : 'MISMO DIA', aisladas.has(a.comuna) ? 1 : 0, cargaId));
   for (let i = 0; i < lote.length; i += 50) await db.batch(lote.slice(i, i + 50));
 
   // Marcar las que desaparecieron de WFM (mismas fechas y zonas presentes en esta carga)
@@ -52,7 +52,8 @@ export async function ingresarCarga(env: Env, origen: 'ROBOT' | 'MANUAL', archiv
 
   const fechas = [...new Set(acts.map(a => a.fecha_agenda))].filter(Boolean).sort();
   let asignadas = 0;
-  for (const f of fechas) asignadas += await distribuir(env, f, `sistema (carga ${cargaId})`);
+  // La carga futura (pasado mañana en adelante) no se reparte: queda en Carga futura para adelantar actividades
+  for (const f of fechas) if (f <= sumarDias(hoy, 1)) asignadas += await distribuir(env, f, `sistema (carga ${cargaId})`);
 
   const nuevas = acts.filter(a => !existentes.has(a.id_ofsc)).length;
   const res = { id: cargaId, leidas, nuevas, actualizadas: acts.length - nuevas, descartadas, asignadas, fechas };

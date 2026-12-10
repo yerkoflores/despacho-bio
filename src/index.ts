@@ -51,7 +51,9 @@ app.patch('/api/ordenes/:id', async c => {
   const b = await c.req.json<Record<string, unknown>>();
   const o = await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(id).first<Record<string, unknown>>();
   if (!o) return c.json({ error: 'Orden no encontrada' }, 404);
-  if (u.rol === 'DESPACHADOR' && o.despacho !== u.despacho) return c.json({ error: 'La orden no está en tu bandeja' }, 403);
+  // Carga futura: el despachador puede tomar una orden sin despacho de su zona; al gestionarla queda a su nombre
+  const tomaFutura = u.rol === 'DESPACHADOR' && !o.despacho && String(o.fecha_agenda) > manana() && o.zona === await zonaUsuario(c.env, u);
+  if (u.rol === 'DESPACHADOR' && o.despacho !== u.despacho && !tomaFutura) return c.json({ error: 'La orden no está en tu bandeja' }, 403);
   if (u.rol === 'DESPACHADOR' && !esInstalacion(String(o.tipo_actividad || ''))) return c.json({ error: 'El despacho solo gestiona instalaciones' }, 403);
   if (u.rol === 'SUPERVISOR' && u.zona && o.zona !== u.zona) return c.json({ error: 'La orden es de otra zona' }, 403);
   const set: string[] = [], args: unknown[] = [];
@@ -63,6 +65,7 @@ app.patch('/api/ordenes/:id', async c => {
     else { set.push("gestionada=1", "gestion_ts=datetime('now')", 'gestion_por=?'); args.push(u.email); }
   }
   if (typeof b.observaciones === 'string') { set.push('observaciones=?'); args.push(b.observaciones.substring(0, 1000)); }
+  if (tomaFutura && set.length) { set.push('despacho=?'); args.push(u.despacho); }
   if (b.retirada !== undefined) {
     if (b.retirada && o.tipo_carga !== 'DIA SIGUIENTE') return c.json({ error: 'Solo se retiran de bandeja órdenes de día siguiente' }, 400);
     set.push('retirada=?', 'motivo_retiro=?'); args.push(b.retirada ? 1 : 0, b.retirada ? String(b.motivo_retiro || '') : null);
@@ -395,6 +398,32 @@ app.delete('/api/traslados/:id', requiere('SUPERVISOR'), async c => {
   return c.json({ ok: true });
 });
 
+// ---------- Carga futura (pasado mañana en adelante): no entra en la Bandeja; el despacho puede adelantar actividades ----------
+const DIAS_FUTURO = 6;
+async function zonaUsuario(env: Env, u: Usuario) {
+  if (u.rol === 'DESPACHADOR') return (await env.DB.prepare('SELECT zona FROM despachos WHERE nombre=?').bind(u.despacho ?? '-').first<{ zona: string }>())?.zona ?? '-';
+  return u.zona;
+}
+app.get('/api/futura/resumen', async c => {
+  const u = c.get('u'), z = await zonaUsuario(c.env, u);
+  let sql = `SELECT fecha_agenda fecha, COUNT(*) total, SUM(estado_coord='PENDIENTE') pendientes, SUM(estado_coord<>'PENDIENTE') gestionadas
+    FROM ordenes WHERE fecha_agenda>? AND en_wfm=1 AND retirada=0 AND ${SQL_INSTALACION}`;
+  const args: unknown[] = [manana()];
+  if (z) { sql += ' AND zona=?'; args.push(z); }
+  if (u.rol === 'DESPACHADOR') { sql += ' AND (despacho IS NULL OR despacho=?)'; args.push(u.despacho ?? '-'); }
+  const r = await c.env.DB.prepare(sql + ' GROUP BY fecha_agenda ORDER BY fecha_agenda').bind(...args).all();
+  return c.json({ desde: sumarDias(manana(), 1), hasta: sumarDias(manana(), DIAS_FUTURO), dias: r.results });
+});
+app.get('/api/futura', async c => {
+  const u = c.get('u'), z = await zonaUsuario(c.env, u), fecha = c.req.query('fecha') || sumarDias(manana(), 1);
+  if (fecha <= manana()) return c.json({ error: 'La carga futura parte pasado mañana' }, 400);
+  let sql = `SELECT * FROM ordenes WHERE fecha_agenda=? AND retirada=0 AND ${SQL_INSTALACION}`;
+  const args: unknown[] = [fecha];
+  if (z) { sql += ' AND zona=?'; args.push(z); }
+  if (u.rol === 'DESPACHADOR') { sql += ' AND (despacho IS NULL OR despacho=?)'; args.push(u.despacho ?? '-'); }
+  return c.json((await c.env.DB.prepare(sql + ' ORDER BY zona, comuna, bloque').bind(...args).all()).results);
+});
+
 const ESTADOS_FUERA = ['RECHAZA', 'CANCELADA', 'DUPLICADA', 'REAGENDA', 'DIRECCION ERRADA'];
 async function ordenesCiudad(env: Env, fecha: string, ciudad: string) {
   const r = await env.DB.prepare(`SELECT id_ofsc,tipo_actividad,bloque,comuna,direccion,zona,despacho,estado_coord,tecnico,recurso,lat,lng,duracion_min,retirada,en_wfm
@@ -534,13 +563,15 @@ async function correrRobot(env: Env, quien: string) {
   const fecha = manana();
   try {
     const ayer = sumarDias(ahoraChile().fecha, -1);
-    const todos = await descargarWFM(env, fecha, ayer);   // agenda de mañana + cierre de ayer, una sola sesión
+    const futuras = Array.from({ length: DIAS_FUTURO }, (_, i) => sumarDias(fecha, i + 1));
+    // agenda de mañana + carga futura (una semana) + cierre de ayer, en una sola sesión
+    const todos = await descargarWFM(env, fecha, ...futuras, ayer);
     const archivos = todos.filter(a => a.fecha === fecha);
     let leidas = 0, desc = 0; const acts = [];
-    for (const a of archivos) {
+    for (const a of todos.filter(x => x.fecha !== ayer)) {
       const r = leerExport(a.filas); leidas += r.filas; desc += r.descartadas;
       const zona = /NORTE/i.test(a.nombre) ? 'NORTE' as const : 'RM' as const;  // la zona la define el grupo WFM del archivo
-      acts.push(...r.actividades.filter(x => x.fecha_agenda === fecha).map(x => ({ ...x, zona })));
+      acts.push(...r.actividades.filter(x => x.fecha_agenda === a.fecha).map(x => ({ ...x, zona })));
     }
     const res = await ingresarCarga(env, 'ROBOT', archivos.length, leidas, desc, acts, quien);
     await guardarColumnas(env, archivos).catch(() => undefined);

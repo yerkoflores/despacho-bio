@@ -20,7 +20,7 @@ const tag = e => `<span class="tag ${e === 'CONFIRMADA' ? 'CONFIRMADA' : e === '
 const nivel = () => NIVEL[S.me.rol];
 
 const VISTAS = [
-  ['bandeja', 'Bandeja', 1], ['mapa', 'Mapa', 1], ['rutas', 'Rutas', 2], ['traslados', 'Traslados', 2], ['dashboard', 'Dashboard', 2], ['supervision', 'Supervisión', 2], ['cargas', 'Cargas WFM', 2],
+  ['bandeja', 'Bandeja', 1], ['futura', 'Carga futura', 1], ['mapa', 'Mapa', 1], ['rutas', 'Rutas', 2], ['traslados', 'Traslados', 2], ['dashboard', 'Dashboard', 2], ['supervision', 'Supervisión', 2], ['cargas', 'Cargas WFM', 2],
   ['historial', 'Historial estados', 2], ['horarios', 'Horarios', 2], ['admin', 'Administración', 3],
 ];
 
@@ -75,7 +75,7 @@ function vBandeja() {
    <td><a href="#" data-hist="${esc(o.id_ofsc)}">${esc(o.id_ofsc)}</a>${o.tipo_carga === 'MISMO DIA' ? ' <span class="tag">Mismo día</span>' : ''}${o.tecnico ? `<span class="tec">${esc(o.tecnico)}</span>` : ''}</td>
    <td>${esc(o.comuna)}${o.aislada ? ' <span class="ais" title="Comuna aislada">⚠</span>' : ''}</td>
    <td style="white-space:nowrap">${esc((o.bloque || '').substring(0, 2))}</td>
-   <td class="cli">${esc(o.cliente)}${o.rut ? `<span class="tec">RUT ${esc(o.rut)}</span>` : ''}</td>
+   <td class="cli">${esc(o.cliente)}${o.rut ? `<span class="tec">${esc(o.rut)}</span>` : ''}</td>
    <td class="dir">${esc(o.direccion)}</td>
    <td style="white-space:nowrap">${o.telefono ? `<a href="tel:+${esc(o.telefono)}">${esc(o.telefono)}</a>` : ''}</td>
    <td>${esc(o.plan)}${o.trabajo === 'TRASLADO' ? ' <span class="tag">Traslado</span>' : ''}</td>
@@ -326,6 +326,37 @@ async function vRutas() {
   <div class="panel scroll"><h2 class="ph">Detalle de rutas</h2><table><thead><tr><th>Técnico</th><th class="n">#</th><th>ID OFSC</th><th>Tipo</th><th>Bloque</th><th>Dirección</th><th>Llegada</th><th>Inicio</th><th>Fin</th><th class="n">Viaje km</th><th class="n">Viaje min</th><th>Técnico hoy en WFM</th></tr></thead><tbody>
   ${d.rutas.flatMap(r => r.paradas.map((p, k) => { const o = ords[p.id_ofsc] || {}; return `<tr><td>${k ? '' : esc(r.tecnico)}</td><td class="n">${k + 1}</td><td>${esc(p.id_ofsc)}</td><td>${esc(o.tipo_actividad)}</td><td>${esc(o.bloque)}</td><td>${esc(o.direccion)}, ${esc(o.comuna)}</td><td>${hhmm(p.llegada)}</td><td>${hhmm(p.inicio)}</td><td>${hhmm(p.fin)}</td><td class="n">${p.viaje_km}</td><td class="n">${p.viaje_min}</td><td>${esc(o.tecnico || '')}</td></tr>`; })).join('')}</tbody></table></div>`;
 }
+// ---------- Carga futura: adelantar actividades de los próximos días ----------
+async function vFutura() {
+  const sup = nivel() >= 2, r = await api('/futura/resumen');
+  if (!S.ffut || S.ffut < r.desde || S.ffut > r.hasta) S.ffut = r.desde;
+  if (sup && !S.desp.length) S.desp = await api('/m/despachos');
+  S.fut = await api('/futura?fecha=' + S.ffut);
+  const dias = []; for (let f = r.desde; f <= r.hasta; f = (d => (d.setUTCDate(d.getUTCDate() + 1), d.toISOString().substring(0, 10)))(new Date(f + 'T12:00:00Z'))) dias.push(f);
+  const porDia = Object.fromEntries(r.dias.map(d => [d.fecha, d]));
+  const L = S.fut.filter(o => (S.ff === 'TODOS' || !S.ff || o.estado_coord === S.ff) && (!S.fq || `${o.id_ofsc} ${o.comuna} ${o.cliente} ${o.rut} ${o.direccion} ${o.telefono}`.toLowerCase().includes(S.fq.toLowerCase())));
+  return `<div class="row"><h2>Carga futura</h2><input type="date" id="ffut" min="${r.desde}" max="${r.hasta}" value="${S.ffut}" aria-label="Fecha"></div>
+  <p class="note">Instalaciones de los próximos días, bajadas de WFM por el robot. No entran en la Bandeja ni se reparten: sirven para adelantar actividades cuando hay poca carga. ${sup ? 'Cuando un despachador gestiona una orden, queda a su nombre.' : 'Al cambiar el estado o escribir una observación, la orden queda a tu nombre y deja de verse para los demás despachadores.'}</p>
+  <div class="cal">${dias.map(f => { const d = porDia[f] || { total: 0, pendientes: 0, gestionadas: 0 }; const dt = new Date(f + 'T12:00:00Z');
+    return `<button class="dia ${f === S.ffut ? 'on' : ''}" data-ffut="${f}"><small>${dt.toLocaleDateString('es-CL', { weekday: 'long', timeZone: 'UTC' })}</small><b>${dt.getUTCDate()}</b><small>${dt.toLocaleDateString('es-CL', { month: 'short', timeZone: 'UTC' }).replace('.', '')}</small><span>${d.total} inst. · ${d.gestionadas} gest.</span></button>`; }).join('')}</div>
+  <div class="row"><select id="ff" aria-label="Estado">${['TODOS', ...S.me.estados].map(e => `<option ${e === (S.ff || 'TODOS') ? 'selected' : ''}>${e}</option>`).join('')}</select>
+  <input id="fq" placeholder="Buscar ID, comuna, cliente, RUT o teléfono" value="${esc(S.fq || '')}" aria-label="Buscar" style="width:19em"></div>
+  <div class="panel scroll xlsw" data-xls="Carga futura"><table class="stack bandeja"><thead><tr><th>ID OFSC</th><th>Comuna</th><th>Bloque</th><th>Cliente</th><th>Dirección</th><th>Teléfono</th><th>Plan</th>${sup ? '<th>Despacho</th>' : ''}<th>Estado coordinación</th><th>Observaciones</th></tr></thead><tbody>
+  ${L.map(o => `<tr class="${o.en_wfm ? '' : 'wfm0'}">
+   <td><a href="#" data-hist="${esc(o.id_ofsc)}">${esc(o.id_ofsc)}</a>${o.tecnico ? `<span class="tec">${esc(o.tecnico)}</span>` : ''}</td>
+   <td>${esc(o.comuna)}${o.aislada ? ' <span class="ais" title="Comuna aislada">⚠</span>' : ''}</td>
+   <td style="white-space:nowrap">${esc((o.bloque || '').substring(0, 2))}</td>
+   <td class="cli">${esc(o.cliente)}${o.rut ? `<span class="tec">${esc(o.rut)}</span>` : ''}</td>
+   <td class="dir">${esc(o.direccion)}</td>
+   <td style="white-space:nowrap">${o.telefono ? `<a href="tel:+${esc(o.telefono)}">${esc(o.telefono)}</a>` : ''}</td>
+   <td>${esc(o.plan)}</td>
+   ${sup ? `<td><select data-fid="${esc(o.id_ofsc)}" data-fk="despacho" aria-label="Despacho"><option value="">Sin asignar</option>${S.desp.filter(d => d.zona === o.zona && d.activo).map(d => `<option ${d.nombre === o.despacho ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select></td>` : ''}
+   <td><select data-fid="${esc(o.id_ofsc)}" data-fk="estado_coord" aria-label="Estado">${S.me.estados.map(e => `<option ${e === o.estado_coord ? 'selected' : ''}>${e}</option>`).join('')}</select></td>
+   <td><input data-fid="${esc(o.id_ofsc)}" data-fk="observaciones" value="${esc(o.observaciones)}" placeholder="Nota de la llamada" aria-label="Observaciones"></td></tr>`).join('')
+   || `<tr><td colspan="10" class="note">${S.fut.length ? 'No hay órdenes con ese filtro.' : 'No hay instalaciones descargadas para este día.'}</td></tr>`}
+  </tbody></table></div>`;
+}
+
 async function vTraslados() {
   const [L, sug, tec] = await Promise.all([api('/traslados'), api('/traslados/sugeridos'), S.tecs ? S.tecs : api('/m/tecnicos')]);
   S.tecs = tec; S.tras = L;
@@ -403,7 +434,7 @@ async function vDashboard() {
   <div class="leg" style="margin:0 0 10px">${[['Agendadas', 'var(--ok)'], ['No agendadas', 'var(--warn)'], ['Retiradas', 'var(--red)']].map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join('')}</div>
   <div class="hb">${(() => { const mx = Math.max(1, ...filas.map(([, x]) => x.total)); return filas.map(([n, x]) => { const ret = x.estados['RETIRADA DE BANDEJA'] || 0, no = x.no_agendadas - ret; return `<div class="hbr"><div class="hbl"><span>${esc(n)}</span><b>${x.total}<span class="pct">${pct(x.agendadas, x.total)}% agend.</span></b></div><div class="hbt" style="width:${Math.max(x.total / mx * 100, 3)}%">${[[x.agendadas, 'var(--ok)', 'Agendadas'], [no, 'var(--warn)', 'No agendadas'], [ret, 'var(--red)', 'Retiradas']].map(([v, c, k]) => v ? `<i style="flex:${v};background:${c}" title="${k}: ${v}">${v / x.total > .12 ? v : ''}</i>` : '').join('')}</div></div>`; }).join('') || '<p class="note">Sin órdenes en el período.</p>'; })()}</div></div>
   <div class="panel"><h2 class="ph">Tipos de actividad</h2><div class="hb">${(() => { const tp = Object.entries(d.porTipo).sort((a, b) => b[1] - a[1]); const mx = Math.max(1, ...tp.map(x => x[1])); return tp.map(([t, v]) => `<div class="hbr"><div class="hbl"><span>${esc(t)}</span><b>${v}<span class="pct">${pct(v, d.total)}%</span></b></div><div class="hbt" style="width:${Math.max(v / mx * 100, 3)}%"><i style="flex:1;background:var(--blue2)"></i></div></div>`).join('') || '<p class="note">Sin datos.</p>'; })()}</div></div></div>
-  <div class="panel scroll"><h2 class="ph">Estados por despacho</h2><table><thead><tr><th>Despacho</th><th class="n">Total</th>${estados.map(e => `<th class="n">${esc(e.charAt(0) + e.slice(1).toLowerCase())}</th>`).join('')}</tr></thead><tbody>
+  <div class="panel scroll"><h2 class="ph">Estados por despacho</h2><table class="cen"><thead><tr><th>Despacho</th><th class="n">Total</th>${estados.map(e => `<th class="n">${esc(e.charAt(0) + e.slice(1).toLowerCase())}</th>`).join('')}</tr></thead><tbody>
   ${filas.map(([n, x]) => `<tr><td>${esc(n)}</td><td class="n"><b>${x.total}</b></td>${estados.map(e => `<td class="n">${x.estados[e] || ''}</td>`).join('')}</tr>`).join('') || '<tr><td class="note" colspan="13">Sin órdenes en el período.</td></tr>'}
   </tbody></table></div>
   <div class="panel scroll"><div class="row" style="margin-bottom:6px"><h2 style="margin:0;font-size:22px">Efectividad por despacho</h2>${nivel() >= 3 ? `<button class="btn alt" id="cierre">Actualizar cierre desde WFM (${fmtF(S.dd)}${S.dd !== S.dh ? ' a ' + fmtF(S.dh) : ''})</button>` : ''}</div>
@@ -465,7 +496,7 @@ async function render() {
   $('tabs').innerHTML = VISTAS.filter(x => nivel() >= x[2]).map(x => `<a href="#${x[0]}" class="${x[0] === v ? 'on' : ''}">${x[1]}</a>`).join('') + (nivel() >= 2 ? '<a href="/monitor" title="Monitor para celular y escritorio">Monitor</a>' : '');
   try {
     if (v === 'bandeja' || v === 'supervision') await cargarOrdenes();
-    $('app').innerHTML = v === 'bandeja' ? vBandeja() : v === 'supervision' ? vSupervision() : v === 'dashboard' ? await vDashboard() : v === 'cargas' ? await vCargas() : v === 'horarios' ? await vHorarios() : v === 'historial' ? await vHistorial() : v === 'mapa' ? await vMapa() : v === 'rutas' ? await vRutas() : v === 'traslados' ? await vTraslados() : await vAdmin();
+    $('app').innerHTML = v === 'bandeja' ? vBandeja() : v === 'supervision' ? vSupervision() : v === 'dashboard' ? await vDashboard() : v === 'cargas' ? await vCargas() : v === 'horarios' ? await vHorarios() : v === 'historial' ? await vHistorial() : v === 'mapa' ? await vMapa() : v === 'rutas' ? await vRutas() : v === 'traslados' ? await vTraslados() : v === 'futura' ? await vFutura() : await vAdmin();
     botonesExcel();
   } catch (e) { $('app').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
@@ -487,6 +518,16 @@ document.addEventListener('change', async e => {
     if (t.id === 'fd') { S.fd = t.value; return render(); }
     if (t.id === 'fg') { S.fg = t.value; return render(); }
     if (t.id === 'ft') { S.ft = t.value; return render(); }
+    if (t.id === 'ffut') { S.ffut = t.value; return render(); }
+    if (t.id === 'ff') { S.ff = t.value; return render(); }
+    if (t.dataset.fk) {
+      const id = t.dataset.fid, body = { [t.dataset.fk]: t.value };
+      if (t.dataset.fk === 'estado_coord') { const obs = document.querySelector(`input[data-fk="observaciones"][data-fid="${CSS.escape(id)}"]`); if (obs) body.observaciones = obs.value; }
+      const o = await api('/ordenes/' + encodeURIComponent(id), { method: 'PATCH', body });
+      S.fut = S.fut.map(x => x.id_ofsc === id ? o : x);
+      toast(t.dataset.fk === 'estado_coord' ? `Orden ${id}: ${t.value}. Quedó registrado en el historial.` : 'Guardado');
+      if (t.dataset.fk !== 'observaciones') render(); return;
+    }
     if (t.id === 'z') { S.z = t.value; return render(); }
     if (t.id === 'dd' || t.id === 'dh') { S[t.id] = t.value; if (S.dd > S.dh) S.dh = S.dd; return render(); }
     if (t.id === 'dz') { S.dz = t.value; return render(); }
@@ -512,6 +553,7 @@ document.addEventListener('click', async e => {
   const t = e.target.closest('button,a'); if (!t) return;
   try {
     if (t.id === 'recargar') { sync(); return render(); }
+    if (t.dataset.ffut) { S.ffut = t.dataset.ffut; return render(); }
     if (t.id === 'dcalc') return await calcularDistancia();
     if (t.id === 'dlimp') { $('dids').value = ''; S.dids = ''; $('dres').innerHTML = ''; S.ruta?.remove(); return; }
     if (t.id === 'rprop') { t.disabled = true; toast('Calculando rutas…'); S.rdata = await api(`/rutas?fecha=${$('fecha').value}&ciudad=${encodeURIComponent(S.rciudad)}`).finally(() => { t.disabled = false; }); return render(); }
@@ -585,6 +627,7 @@ document.addEventListener('click', async e => {
   } catch (err) { fail(err); }
 });
 let qt; document.addEventListener('input', e => {
+  if (e.target.id === 'fq') { S.fq = e.target.value; clearTimeout(qt); qt = setTimeout(async () => { await render(); const q = $('fq'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 300); return; }
   if (e.target.id !== 'q') return;
   S.q = e.target.value; clearTimeout(qt);
   qt = setTimeout(() => { $('app').innerHTML = vBandeja(); botonesExcel(); const q = $('q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250);

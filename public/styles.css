@@ -138,3 +138,11 @@ header h1{font-size:26px;border-left:1px solid #ffffff55;padding-left:14px}
 .tform{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px 14px}
 .tform label{display:grid;gap:4px;font-size:13px;color:var(--mut)}.tform .w2{grid-column:span 2}
 @media(max-width:600px){.tform .w2{grid-column:auto}}
+
+.cen th.n,.cen td.n{text-align:center}
+.cal{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin:10px 0 14px}
+.cal .dia{display:flex;flex-direction:column;align-items:center;gap:2px;padding:10px 6px;border:1px solid var(--line,#d7dce6);border-radius:10px;background:#fff;cursor:pointer;font:inherit;color:inherit}
+.cal .dia b{font-family:'Bebas Neue',sans-serif;font-size:32px;line-height:1;color:#173D6B}
+.cal .dia small{text-transform:capitalize;color:var(--mut)}
+.cal .dia span{font-size:12px;margin-top:4px}
+.cal .dia.on{border-color:#CC263B;box-shadow:0 0 0 2px #CC263B inset}
