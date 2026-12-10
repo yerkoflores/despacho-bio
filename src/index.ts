@@ -4,7 +4,7 @@ import { despachoPorNombre, usuarioDe, type Usuario } from './auth';
 import { distribuir, ingresarCarga, manana, registrarCierre, registrarError } from './db';
 import { AGENDADA, ahoraChile, inicioDiaChileUTC, esCerrada, esFinalizada, leerEstados, leerExport, sumarDias, tocaDescarga, type Celda } from './logic';
 import { descargarWFM } from './robot';
-import { CIUDADES, ciudadDe, proponerRutas, type OrdenRuta, type Tecnico } from './rutas';
+import { CIUDADES, ciudadDe, km, proponerRutas, type OrdenRuta, type Tecnico } from './rutas';
 import { geocodificar, matrizViaje, recorrido } from './geo';
 import { norm } from './logic';
 import { correoListo, enviarCorreo, htmlInvitacion } from './mail';
@@ -381,6 +381,8 @@ app.get('/api/traslados/sugeridos', requiere('SUPERVISOR'), async c => {
     const t = (x.recurso_id && porRid.get(String(x.recurso_id))) || porNom.get(norm(x.tecnico || ''));
     const ciu = ciudadDe(x.zona, x.comuna);
     if (!t || !ciu || !t.ciudad || ciu === t.ciudad || vig.has(t.nombre)) continue;
+    const c1 = CIUDADES.find(z => z.id === t.ciudad)?.centro, c2 = CIUDADES.find(z => z.id === ciu)?.centro;
+    if (c1 && c2 && km(c1, c2) < 40) continue; // ciudades vecinas (p. ej. Iquique y Alto Hospicio): no es traslado
     const k = t.nombre + '|' + ciu, a = acc.get(k) ?? { tecnico: t.nombre, domicilio: t.ciudad, ciudad: ciu, ordenes: 0, ultima: '' };
     a.ordenes += x.n; if (x.ultima > a.ultima) a.ultima = x.ultima; acc.set(k, a);
   }
