@@ -56,16 +56,18 @@ function kpis(L) {
 // ---------- Bandeja ----------
 function vBandeja() {
   const sup = nivel() >= 2, ft = S.ft || 'INST';
-  const B = sup && ft === 'TODAS' ? S.ord : S.ord.filter(o => /instal/i.test(o.tipo_actividad || ''));
+  const B = sup && ft === 'TODAS' ? S.ord : S.ord.filter(o => /instal/i.test(o.tipo_actividad || '') && !ocultoDesp(o.estado_coord));
   const L = B.filter(o => (!S.fd || (S.fd === '-' ? !o.despacho : o.despacho === S.fd)) &&
     (S.f === 'TODOS' || o.estado_coord === S.f) &&
     (!S.fg || (S.fg === 'GEST' ? (o.gestionada || o.retirada) : !(o.gestionada || o.retirada))) &&
     (!S.q || `${o.id_ofsc} ${o.id_externo} ${o.comuna} ${o.cliente} ${o.rut} ${o.direccion} ${o.telefono}`.toLowerCase().includes(S.q.toLowerCase())));
-  const porEst = {}; B.forEach(o => { if (o.estado_coord !== 'PENDIENTE') porEst[o.estado_coord] = (porEst[o.estado_coord] || 0) + 1; });
+  // Despachador: Instalaciones = Por gestionar + Ya gestionadas + Sin contacto + Adelantadas
+  const nE = f => B.filter(f).length, nPend = nE(o => o.estado_coord === 'PENDIENTE'), nSC = nE(o => o.estado_coord === 'SIN CONTACTO'), nAd = nE(o => o.estado_coord === 'ADELANTA');
   return `${sup ? kpis(B) : `<div class="kpis"><div class="kpi"><b class="big">${B.length}</b><span>Instalaciones</span></div>
-  <div class="kpi hl"><b class="big">${B.filter(o => o.estado_coord === 'PENDIENTE').length}</b><span>Por gestionar</span></div>
-  <div class="kpi"><b class="big">${B.filter(o => o.estado_coord !== 'PENDIENTE').length}</b><span>Ya gestionadas</span></div>
-  ${Object.entries(porEst).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([e, n]) => `<div class="kpi"><b class="big">${n}</b><span>${esc(e.toLowerCase())}</span></div>`).join('')}</div>`}
+  <div class="kpi hl"><b class="big">${nPend}</b><span>Por gestionar</span></div>
+  <div class="kpi" title="Con otro estado: confirmadas, reagendadas, rechazadas, etc."><b class="big">${B.length - nPend - nSC - nAd}</b><span>Ya gestionadas</span></div>
+  <div class="kpi"><b class="big">${nSC}</b><span>Sin contacto</span></div>
+  <div class="kpi"><b class="big">${nAd}</b><span>Adelantadas</span></div></div>`}
   <div class="row"><h2>${sup ? 'Bandeja general' : 'Mi bandeja · ' + esc(S.me.despacho || '')}</h2>
   ${sup ? `<select id="ft" aria-label="Tipo de actividad"><option value="INST">Solo instalaciones</option><option value="TODAS" ${ft === 'TODAS' ? 'selected' : ''}>Todas las actividades</option></select>` : ''}
   ${sup ? `<select id="fg" aria-label="Gestión"><option value="">Todas</option><option value="POR" ${S.fg === 'POR' ? 'selected' : ''}>Por gestionar</option><option value="GEST" ${S.fg === 'GEST' ? 'selected' : ''}>Gestionadas</option></select>` : ''}
@@ -212,6 +214,7 @@ const MAESTROS = {
   grupos: { t: 'Grupos de reparto', pk: 'nombre', cols: [['nombre', 'Grupo'], ['zona', 'Zona', ['RM', 'NORTE']], ['por_defecto', 'Por defecto de la zona', ['0', '1']], ['descripcion', 'Descripción'], ['activo', 'Activo', ['1', '0']]] },
   despachos: { t: 'Despachos', pk: 'nombre', cols: [['nombre', 'Nombre'], ['grupo', 'Grupo', () => S.grupos.map(g => g.nombre)], ['zona', 'Zona (la define el grupo)', null, true], ['supervisor', 'Supervisor'], ['activo', 'Activo', ['1', '0']]] },
   reglas: { t: 'Reglas de zona (comuna → grupo)', pk: 'comuna', cols: [['comuna', 'Comuna'], ['grupo', 'Grupo', () => S.grupos.map(g => g.nombre)], ['aislada', 'Comuna aislada', ['0', '1']]] },
+  estados: { t: 'Estados coordinación', pk: 'nombre', cols: [['nombre', 'Estado'], ['orden', 'Orden en la lista'], ['agendada', 'Cuenta como agendada', ['0', '1']], ['respaldo', 'Respaldo (si es obligatorio)', ['', 'IMAGEN', 'AUDIO']], ['ocultar_despachador', 'Oculta al despachador', ['0', '1']], ['fuera_ruta', 'Fuera de rutas', ['0', '1']], ['activo', 'Activo', ['1', '0']]] },
   tecnicos: { t: 'Técnicos (domicilio para rutas)', pk: 'nombre', cols: [['nombre', 'Nombre'], ['recurso_id', 'ID Recurso WFM'], ['ciudad', 'Ciudad', () => CIUDADES.map(c => c[0])], ['direccion', 'Dirección del domicilio'], ['comuna', 'Comuna'], ['lat', 'Latitud'], ['lng', 'Longitud'], ['solo_reparaciones', 'Solo reparaciones', ['0', '1']], ['activo', 'Activo', ['1', '0']]] },
   turnos: { t: 'Horas de cada turno', pk: 'turno', cols: [['turno', 'Turno'], ['hora_inicio', 'Inicio'], ['hora_fin', 'Fin']] },
 };
@@ -236,7 +239,7 @@ async function vAdmin() {
   ${sinDef.length ? `<div class="err">La zona ${sinDef.join(' y ')} no tiene grupo por defecto: las comunas sin regla de esa zona no se repartirán. Marca uno en Grupos.</div>` : ''}
   ${!est.robot ? '<div class="err">El robot WFM aún no tiene usuario y clave: la descarga automática no correrá hasta configurarlos.</div>' : ''}
   <div class="panel scroll"><h2 style="margin:0 0 8px;font-size:24px">${def.t}</h2><table class="stack"><thead><tr>${def.cols.map(c => `<th>${c[1]}</th>`).join('')}<th></th></tr></thead><tbody>
-  ${rows.map((r, i) => `<tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, r[c[0]], `m${i}_${j}`)}</td>`).join('')}<td style="white-space:nowrap"><button class="btn" data-save="${i}">Guardar</button> ${m === 'usuarios' ? `<button class="btn alt" data-inv="${esc(r.email)}">Invitar</button> ` : ''}${m === 'despachos' ? `<button class="btn alt" data-unif="${esc(r.nombre)}">Unificar en…</button> ${+r.activo ? `<button class="btn alt" data-lib="${esc(r.nombre)}">Sacar del reparto</button> ` : ''}` : ''}<button class="btn alt" data-del="${esc(r[def.pk])}">Borrar</button></td></tr>`).join('')}
+  ${rows.map((r, i) => `<tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, r[c[0]], `m${i}_${j}`)}</td>`).join('')}<td style="white-space:nowrap"><button class="btn" data-save="${i}">Guardar</button> ${m === 'usuarios' ? `<button class="btn alt" data-inv="${esc(r.email)}">Invitar</button> ` : ''}${m === 'estados' && r.nombre !== 'PENDIENTE' ? `<button class="btn alt" data-eren="${esc(r.nombre)}">Renombrar</button> ` : ''}${m === 'despachos' ? `<button class="btn alt" data-unif="${esc(r.nombre)}">Unificar en…</button> ${+r.activo ? `<button class="btn alt" data-lib="${esc(r.nombre)}">Sacar del reparto</button> ` : ''}` : ''}<button class="btn alt" data-del="${esc(r[def.pk])}">Borrar</button></td></tr>`).join('')}
   <tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, '', `mN_${j}`)}</td>`).join('')}<td><button class="btn" data-save="N">Agregar</button></td></tr>
   </tbody></table></div>
   <p class="note">Grupos actuales: ${grupos.map(g => `${esc(g.nombre)} (${g.zona}${+g.por_defecto ? ', por defecto' : ''}${+g.activo ? '' : ', inactivo'})`).join(' · ')}. Cada orden va al grupo de la regla de su comuna; si su comuna no tiene regla, al grupo por defecto de su zona. Para crear un grupo nuevo: agrégalo en Grupos, asígnale despachos y crea las reglas de comuna que lo alimentan. Solo entra a la plataforma quien está activo en Usuarios.</p>`;
@@ -391,7 +394,8 @@ async function guardarOrden(id, src, body) {
 }
 
 // ---------- Respaldo de confirmación: imagen (WhatsApp) o audio (llamada) ----------
-const RESPALDO = { 'CONFIRMADA WHATSAPP': 'IMAGEN', 'CONFIRMADA DIAL': 'AUDIO' };
+const RESPALDO = new Proxy({}, { get: (_, e) => (S.me?.estados_info || []).find(x => x.nombre === e)?.respaldo || undefined });
+const ocultoDesp = e => nivel() < 2 && (S.me?.estados_info || []).some(x => x.nombre === e && +x.ocultar_despachador);
 const clip = (o, src) => o.adjuntos ? `<a href="#" class="tec clip" data-adjs="${esc(o.id_ofsc)}">📎 ${o.adjuntos} respaldo${o.adjuntos > 1 ? 's' : ''}</a>` : '';
 function pedirRespaldo(id, src, estado) {
   const tipo = RESPALDO[estado], img = tipo === 'IMAGEN';
@@ -671,7 +675,7 @@ document.addEventListener('change', async e => {
       const id = t.dataset.id, obs = document.querySelector(`input[data-k="observaciones"][data-id="${CSS.escape(id)}"]`);
       await patch(id, { estado_coord: t.value, observaciones: obs ? obs.value : undefined });
       const o = S.ord.find(x => x.id_ofsc === id); if (o) o.estado_coord = t.value;
-      toast(`Orden ${id}: ${t.value}. Quedó registrado en el historial.`);
+      toast(`Orden ${id}: ${t.value}. Quedó registrado en el historial.${ocultoDesp(t.value) ? ' Ya no se muestra en tu bandeja.' : ''}`);
       return render();
     }
     if (t.dataset.k === 'observaciones' && !S.ord.some(x => x.id_ofsc === t.dataset.id)) return;   // ya gestionada (se envió con el estado)
@@ -706,6 +710,10 @@ document.addEventListener('click', async e => {
     if (t.id === 'drive') { const L = S.ord.filter(o => o.retirada && (!S.z || o.zona === S.z)); if (!L.length) return toast('No hay retiradas'); return excel(`RETIRADAS ${fmtF($('fecha').value)}.xlsx`, [['RETIRADAS', L]]); }
     if (t.id === 'robot') { t.disabled = true; toast('Descargando desde WFM… puede tardar 1 o 2 minutos'); const r = await api('/robot', { method: 'POST' }).finally(() => { t.disabled = false; }); toast(`Listo: ${r.nuevas} nuevas, ${r.actualizadas} actualizadas`); return render(); }
     if (t.id === 'respok') return await subirRespaldo();
+    if (t.dataset.eren) {
+      const a = prompt(`Nuevo nombre para el estado ${t.dataset.eren} (se cambia también en las órdenes y el historial):`, t.dataset.eren); if (!a || a.trim().toUpperCase() === t.dataset.eren) return;
+      const r = await api('/estados/renombrar', { method: 'POST', body: { de: t.dataset.eren, a } }); S.me = { ...S.me, ...(await api('/me')) }; toast(`Estado renombrado (${r.ordenes} órdenes actualizadas)`); return render();
+    }
     if (t.dataset.adjs) { e.preventDefault(); return await verRespaldos(t.dataset.adjs); }
     if (t.id === 'hplant') return await plantillaHorarios(t.dataset.desde);
     if (t.id === 'hok') { const r = await api('/horarios', { method: 'PUT', body: S.hcarga }); $('dlg').close(); toast(`${r.guardados} turnos guardados`); return render(); }
@@ -735,12 +743,12 @@ document.addEventListener('click', async e => {
     if (t.dataset.save) {
       const m = S.maestro || 'usuarios', def = MAESTROS[m], i = t.dataset.save;
       const row = Object.fromEntries(def.cols.filter(c => !c[3]).map(c => [c[0], $(`m${i}_${def.cols.indexOf(c)}`).value.trim()]));
-      ['activo', 'aislada', 'por_defecto', 'solo_reparaciones'].forEach(k => { if (k in row) row[k] = +row[k]; });
+      ['activo', 'aislada', 'por_defecto', 'solo_reparaciones', 'agendada', 'ocultar_despachador', 'fuera_ruta', 'orden'].forEach(k => { if (k in row) row[k] = +row[k]; });
       ['lat', 'lng'].forEach(k => { if (k in row) row[k] = row[k] === '' ? null : +String(row[k]).replace(',', '.'); });
       for (const k of ['comuna', 'nombre', 'despacho', 'grupo']) if (row[k] && typeof row[k] === 'string' && !(m === 'usuarios' && k === 'nombre')) row[k] = row[k].toUpperCase();
       if (row.email) row.email = row.email.toLowerCase();
       const r = await api('/m/' + m, { method: 'PUT', body: row });
-      toast(r.invitacion === 'enviada' ? `Usuario creado e invitación enviada a ${row.email}` : r.invitacion ? `Usuario creado. Invitación no enviada: ${r.invitacion}` : 'Guardado'); if (m === 'despachos' || m === 'grupos') S.desp = []; return render();
+      toast(r.invitacion === 'enviada' ? `Usuario creado e invitación enviada a ${row.email}` : r.invitacion ? `Usuario creado. Invitación no enviada: ${r.invitacion}` : 'Guardado'); if (m === 'despachos' || m === 'grupos') S.desp = []; if (m === 'estados') S.me = { ...S.me, ...(await api('/me')) }; return render();
     }
     if (t.dataset.unif) {
       $('dlgc').innerHTML = `<h2 style="margin:0 0 8px">Unificar ${esc(t.dataset.unif)}</h2><p>Todas sus órdenes, horarios, usuarios e historial pasan al despacho que elijas, y ${esc(t.dataset.unif)} se borra.</p>
@@ -755,7 +763,7 @@ document.addEventListener('click', async e => {
     }
     if (t.dataset.xls !== undefined) return exportarTabla(t);
     if (t.dataset.inv) { await api(`/usuarios/${encodeURIComponent(t.dataset.inv)}/invitar`, { method: 'POST' }); return toast(`Invitación enviada a ${t.dataset.inv}`); }
-    if (t.dataset.del) { const m = S.maestro || 'usuarios'; await api(`/m/${m}/${encodeURIComponent(t.dataset.del)}`, { method: 'DELETE' }); toast('Borrado'); return render(); }
+    if (t.dataset.del) { const m = S.maestro || 'usuarios'; await api(`/m/${m}/${encodeURIComponent(t.dataset.del)}`, { method: 'DELETE' }); toast('Borrado'); if (m === 'estados') S.me = { ...S.me, ...(await api('/me')) }; return render(); }
     if (t.dataset.hist) {
       e.preventDefault();
       const h = await api(`/ordenes/${encodeURIComponent(t.dataset.hist)}/historial`);

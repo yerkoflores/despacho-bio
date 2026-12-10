@@ -12,11 +12,12 @@ import { correoListo, enviarCorreo, htmlInvitacion } from './mail';
 type Ctx = { Bindings: Env; Variables: { u: Usuario } };
 const app = new Hono<Ctx>();
 
-const ESTADOS = ['PENDIENTE', 'CONFIRMADA WHATSAPP', 'CONFIRMADA DIAL', 'CONFIRMADA LLAMADA', 'SIN CONTACTO', 'REAGENDA', 'ADELANTA', 'RECHAZA', 'CANCELADA',
-  'DIRECCION ERRADA', 'DUPLICADA', 'SIN AGENDA'];
-// Estados que ya no se ofrecen pero pueden existir en órdenes antiguas
-const ESTADOS_ANTIGUOS = ['CONFIRMADA'];
-const RESPALDO: Record<string, 'IMAGEN' | 'AUDIO'> = { 'CONFIRMADA WHATSAPP': 'IMAGEN', 'CONFIRMADA DIAL': 'AUDIO' };
+// Estados de coordinación: se administran en Administración › Estados (tabla estados_coord)
+interface EstadoCoord { nombre: string; orden: number; agendada: number; respaldo: string | null; ocultar_despachador: number; fuera_ruta: number; activo: number }
+async function estadosDB(env: Env) {
+  const L = (await env.DB.prepare('SELECT * FROM estados_coord ORDER BY orden, nombre').all<EstadoCoord>()).results;
+  return { todos: L, activos: L.filter(e => e.activo).map(e => e.nombre), nombres: L.map(e => e.nombre), de: new Map(L.map(e => [e.nombre, e])) };
+}
 const NIVEL = { DESPACHADOR: 1, SUPERVISOR: 2, ADMIN: 3 } as const;
 
 app.use('/api/*', async (c, next) => {
@@ -33,8 +34,8 @@ const audit = (env: Env, u: Usuario, accion: string, id: string | null, detalle:
   env.DB.prepare('INSERT INTO auditoria (usuario,accion,id_ofsc,detalle) VALUES (?,?,?,?)').bind(u.email, accion, id, JSON.stringify(detalle)).run();
 
 const ajuste = async (env: Env, clave: string) => (await env.DB.prepare('SELECT valor FROM ajustes WHERE clave=?').bind(clave).first<{ valor: string }>())?.valor ?? null;
-app.get('/api/me', async c => c.json({ ...c.get('u'), hoy: ahoraChile().fecha, manana: manana(), estados: ESTADOS, estados_todos: [...ESTADOS, ...ESTADOS_ANTIGUOS],
-  respaldo_obligatorio: (await ajuste(c.env, 'respaldo_obligatorio')) === '1' }));
+app.get('/api/me', async c => { const E = await estadosDB(c.env); return c.json({ ...c.get('u'), hoy: ahoraChile().fecha, manana: manana(), estados: E.activos, estados_todos: E.nombres, estados_info: E.todos,
+  respaldo_obligatorio: (await ajuste(c.env, 'respaldo_obligatorio')) === '1' }); });
 app.put('/api/ajustes', requiere('ADMIN'), async c => {
   const b = await c.req.json<Record<string, unknown>>();
   if (b.respaldo_obligatorio !== undefined) {
@@ -52,7 +53,7 @@ app.get('/api/ordenes', async c => {
   let sql = 'SELECT o.*, (SELECT COUNT(*) FROM adjuntos a WHERE a.id_ofsc=o.id_ofsc) adjuntos FROM ordenes o WHERE fecha_agenda=?';
   const args: unknown[] = [fecha];
   // El despachador ve solo instalaciones (reparaciones, postventas, retiros, etc. van igual a las rutas); las gestionadas siguen visibles
-  if (u.rol === 'DESPACHADOR') { sql += ` AND despacho=? AND retirada=0 AND ${SQL_INSTALACION}`; args.push(u.despacho ?? '-'); }
+  if (u.rol === 'DESPACHADOR') { sql += ` AND despacho=? AND retirada=0 AND ${SQL_INSTALACION} AND estado_coord NOT IN (SELECT nombre FROM estados_coord WHERE ocultar_despachador=1)`; args.push(u.despacho ?? '-'); }
   else if (u.zona) { sql += ' AND zona=?'; args.push(u.zona); }
   sql += ' ORDER BY zona, despacho, comuna, bloque';
   const r = await c.env.DB.prepare(sql).bind(...args).all();
@@ -71,9 +72,10 @@ app.patch('/api/ordenes/:id', async c => {
   if (u.rol === 'DESPACHADOR' && !esInstalacion(String(o.tipo_actividad || ''))) return c.json({ error: 'El despacho solo gestiona instalaciones' }, 403);
   if (u.rol === 'SUPERVISOR' && u.zona && o.zona !== u.zona) return c.json({ error: 'La orden es de otra zona' }, 403);
   const set: string[] = [], args: unknown[] = [];
-  const cambiaEstado = typeof b.estado_coord === 'string' && ESTADOS.includes(b.estado_coord) && b.estado_coord !== o.estado_coord;
+  const E = await estadosDB(c.env);
+  const cambiaEstado = typeof b.estado_coord === 'string' && E.activos.includes(b.estado_coord) && b.estado_coord !== o.estado_coord;
   // Confirmar por WhatsApp exige imagen de la conversación; por llamada, el audio
-  const respaldo = cambiaEstado && (await ajuste(c.env, 'respaldo_obligatorio')) === '1' ? RESPALDO[String(b.estado_coord)] : undefined;
+  const respaldo = cambiaEstado && (await ajuste(c.env, 'respaldo_obligatorio')) === '1' ? (E.de.get(String(b.estado_coord))?.respaldo as 'IMAGEN' | 'AUDIO' | null | undefined) || undefined : undefined;
   if (respaldo && !(await c.env.DB.prepare('SELECT 1 FROM adjuntos WHERE id_ofsc=? AND tipo=? LIMIT 1').bind(id, respaldo).first()))
     return c.json({ error: respaldo === 'IMAGEN' ? 'Adjunta la imagen de la conversación de WhatsApp para confirmar' : 'Adjunta el audio del Dial para confirmar' }, 400);
   if (cambiaEstado) {
@@ -201,12 +203,13 @@ const tablas = {
   reglas: { tabla: 'reglas_zona', pk: 'comuna', cols: ['comuna', 'grupo', 'aislada'] },
   usuarios: { pk: 'email', cols: ['email', 'nombre', 'rol', 'despacho', 'zona', 'activo'] },
   turnos: { tabla: 'config_turnos', pk: 'turno', cols: ['turno', 'hora_inicio', 'hora_fin'] },
+  estados: { tabla: 'estados_coord', pk: 'nombre', cols: ['nombre', 'orden', 'agendada', 'respaldo', 'ocultar_despachador', 'fuera_ruta', 'activo'] },
   tecnicos: { pk: 'nombre', cols: ['nombre', 'recurso_id', 'ciudad', 'direccion', 'comuna', 'lat', 'lng', 'solo_reparaciones', 'activo'] },
 } as Record<string, { tabla?: string; pk: string; cols: string[] }>;
 
 app.get('/api/m/:t', async c => {
   const t = tablas[c.req.param('t')]; if (!t) return c.notFound();
-  return c.json((await c.env.DB.prepare(`SELECT * FROM ${t.tabla ?? c.req.param('t')} ORDER BY 1`).all()).results);
+  return c.json((await c.env.DB.prepare(`SELECT * FROM ${t.tabla ?? c.req.param('t')} ORDER BY ${c.req.param('t') === 'estados' ? 'orden, nombre' : '1'}`).all()).results);
 });
 app.put('/api/m/:t', requiere('ADMIN'), async c => {
   const t = tablas[c.req.param('t')]; if (!t) return c.notFound();
@@ -221,6 +224,12 @@ app.put('/api/m/:t', requiere('ADMIN'), async c => {
   if (tabla === 'grupos') {
     if (!['RM', 'NORTE'].includes(String(row.zona))) return c.json({ error: 'La zona del grupo debe ser RM o NORTE' }, 400);
     row.por_defecto = Number(row.por_defecto) ? 1 : 0; row.activo = Number(row.activo ?? 1) ? 1 : 0;
+  }
+  if (tabla === 'estados_coord') {
+    row.nombre = String(row.nombre).trim().toUpperCase().replace(/\s+/g, ' ');
+    for (const k of ['agendada', 'ocultar_despachador', 'fuera_ruta', 'activo']) row[k] = Number(row[k] ?? (k === 'activo' ? 1 : 0)) ? 1 : 0;
+    row.orden = Number(row.orden) || 50; row.respaldo = ['IMAGEN', 'AUDIO'].includes(String(row.respaldo)) ? row.respaldo : null;
+    if (row.nombre === 'PENDIENTE') { row.activo = 1; row.ocultar_despachador = 0; row.agendada = 0; }
   }
   if (tabla === 'usuarios' && row.rol === 'DESPACHADOR' && !row.despacho) row.despacho = await despachoPorNombre(c.env, String(row.nombre || ''));
   if (tabla === 'usuarios' && row.rol !== 'DESPACHADOR') row.despacho = null;
@@ -250,12 +259,33 @@ app.put('/api/m/:t', requiere('ADMIN'), async c => {
   }
   return c.json({ ok: true, invitacion });
 });
+// Renombrar un estado de coordinación: cambia también las órdenes y el historial que lo usan
+app.post('/api/estados/renombrar', requiere('ADMIN'), async c => {
+  const { de, a } = await c.req.json<{ de: string; a: string }>();
+  const nuevo = String(a || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!de || !nuevo) return c.json({ error: 'Indica el nombre nuevo' }, 400);
+  if (de === 'PENDIENTE') return c.json({ error: 'PENDIENTE no se puede renombrar' }, 400);
+  if (await c.env.DB.prepare('SELECT 1 FROM estados_coord WHERE nombre=?').bind(nuevo).first()) return c.json({ error: `Ya existe el estado ${nuevo}` }, 400);
+  const r = await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE estados_coord SET nombre=? WHERE nombre=?').bind(nuevo, de),
+    c.env.DB.prepare('UPDATE ordenes SET estado_coord=? WHERE estado_coord=?').bind(nuevo, de),
+    c.env.DB.prepare('UPDATE cambios_estado SET estado_nuevo=? WHERE estado_nuevo=?').bind(nuevo, de),
+    c.env.DB.prepare('UPDATE cambios_estado SET estado_anterior=? WHERE estado_anterior=?').bind(nuevo, de),
+  ]);
+  await audit(c.env, c.get('u'), 'RENOMBRAR_ESTADO', null, { de, a: nuevo, ordenes: r[1].meta.changes });
+  return c.json({ ok: true, ordenes: r[1].meta.changes });
+});
 app.delete('/api/m/:t/:pk', requiere('ADMIN'), async c => {
   const t = tablas[c.req.param('t')]; if (!t) return c.notFound();
   if (c.req.param('t') === 'grupos') {
     const uso = await c.env.DB.prepare('SELECT (SELECT COUNT(*) FROM despachos WHERE grupo=?1) AS d, (SELECT COUNT(*) FROM reglas_zona WHERE grupo=?1) AS r')
       .bind(c.req.param('pk')).first<{ d: number; r: number }>();
     if (uso && (uso.d || uso.r)) return c.json({ error: `No se puede borrar: el grupo tiene ${uso.d} despacho(s) y ${uso.r} regla(s). Muévelos a otro grupo o desactívalo.` }, 400);
+  }
+  if (c.req.param('t') === 'estados') {
+    if (c.req.param('pk') === 'PENDIENTE') return c.json({ error: 'PENDIENTE no se puede borrar' }, 400);
+    const n = await c.env.DB.prepare('SELECT COUNT(*) n FROM ordenes WHERE estado_coord=?').bind(c.req.param('pk')).first<{ n: number }>();
+    if (n?.n) return c.json({ error: `No se puede borrar: ${n.n} orden(es) tienen este estado. Desactívalo (Activo = No) o renómbralo.` }, 400);
   }
   await c.env.DB.prepare(`DELETE FROM ${t.tabla ?? c.req.param('t')} WHERE ${t.pk}=?`).bind(c.req.param('pk')).run();
   await audit(c.env, c.get('u'), 'BORRAR_' + c.req.param('t').toUpperCase(), null, { pk: c.req.param('pk') });
@@ -519,11 +549,10 @@ app.get('/api/futura', async c => {
   let sql = `SELECT o.*, (SELECT COUNT(*) FROM adjuntos a WHERE a.id_ofsc=o.id_ofsc) adjuntos FROM ordenes o WHERE fecha_agenda=? AND retirada=0 AND ${SQL_INSTALACION}`;
   const args: unknown[] = [fecha];
   if (z) { sql += ' AND zona=?'; args.push(z); }
-  if (u.rol === 'DESPACHADOR') { sql += ' AND (despacho IS NULL OR despacho=?)'; args.push(u.despacho ?? '-'); }
+  if (u.rol === 'DESPACHADOR') { sql += ' AND (despacho IS NULL OR despacho=?) AND estado_coord NOT IN (SELECT nombre FROM estados_coord WHERE ocultar_despachador=1)'; args.push(u.despacho ?? '-'); }
   return c.json((await c.env.DB.prepare(sql + ' ORDER BY zona, comuna, bloque').bind(...args).all()).results);
 });
 
-const ESTADOS_FUERA = ['RECHAZA', 'CANCELADA', 'DUPLICADA', 'REAGENDA', 'DIRECCION ERRADA'];
 async function ordenesCiudad(env: Env, fecha: string, ciudad: string) {
   const r = await env.DB.prepare(`SELECT id_ofsc,tipo_actividad,bloque,comuna,direccion,zona,despacho,estado_coord,tecnico,recurso,lat,lng,duracion_min,retirada,en_wfm
     FROM ordenes WHERE fecha_agenda=? ${ciudad === 'RM' ? "AND zona='RM'" : "AND zona='NORTE'"}`).bind(fecha).all<Record<string, any>>();
@@ -555,7 +584,8 @@ app.post('/api/distancias', async c => {
 app.get('/api/rutas', requiere('SUPERVISOR'), async c => {
   const fecha = c.req.query('fecha') || manana(), ciudad = c.req.query('ciudad') || 'RM';
   const minimo = Math.max(1, Number(c.req.query('minimo') || 4));
-  const todas = (await ordenesCiudad(c.env, fecha, ciudad)).filter(o => o.en_wfm && !o.retirada && !ESTADOS_FUERA.includes(o.estado_coord));
+  const fuera = new Set((await estadosDB(c.env)).todos.filter(e => e.fuera_ruta).map(e => e.nombre));
+  const todas = (await ordenesCiudad(c.env, fecha, ciudad)).filter(o => o.en_wfm && !o.retirada && !fuera.has(o.estado_coord));
   const ords = todas.filter(o => o.lat != null && o.lng != null) as unknown as (OrdenRuta & Record<string, any>)[];
   const { tecnicos: tecs, sinDomicilio: sinTec } = await tecnicosCiudad(c.env, ciudad, fecha);
   const m = await matrizViaje([...tecs.map(t => [t.lat, t.lng] as [number, number]), ...ords.map(o => [o.lat, o.lng] as [number, number])]);
@@ -592,6 +622,7 @@ app.get('/api/estado', requiere('ADMIN'), c => c.json({ correo: correoListo(c.en
 
 // ---------- Dashboard ----------
 async function resumen(env: Env, desde: string, hasta: string, zona: string) {
+  const agendadas = new Set((await estadosDB(env)).todos.filter(e => e.agendada).map(e => e.nombre));
   const r = await env.DB.prepare(`SELECT fecha_agenda, zona, despacho, estado_coord, retirada, estado_final, tipo_actividad
     FROM ordenes WHERE fecha_agenda BETWEEN ? AND ? AND en_wfm=1 ${zona ? 'AND zona=?' : ''}`).bind(...(zona ? [desde, hasta, zona] : [desde, hasta]))
     .all<{ fecha_agenda: string; zona: string; despacho: string | null; estado_coord: string; retirada: number; estado_final: string | null; tipo_actividad: string }>();
@@ -605,7 +636,7 @@ async function resumen(env: Env, desde: string, hasta: string, zona: string) {
     (porFecha[o.fecha_agenda] ??= {})[e] = (porFecha[o.fecha_agenda][e] ?? 0) + 1;
     const d = (desp[o.despacho || 'Sin despacho'] ??= { total: 0, agendadas: 0, no_agendadas: 0, finalizadas: 0, fin_agendadas: 0, no_realizadas: 0, sin_cierre: 0, estados: {} });
     d.total++; d.estados[e] = (d.estados[e] ?? 0) + 1;
-    const ag = !o.retirada && esAgendada(o.estado_coord);
+    const ag = !o.retirada && (agendadas.has(o.estado_coord) || esAgendada(o.estado_coord));
     if (ag) d.agendadas++; else d.no_agendadas++;
     if (esFinalizada(o.estado_final)) { d.finalizadas++; if (ag) d.fin_agendadas++; }
     else if (esCerrada(o.estado_final)) d.no_realizadas++;
