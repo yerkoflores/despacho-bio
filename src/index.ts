@@ -4,6 +4,9 @@ import { usuarioDe, type Usuario } from './auth';
 import { distribuir, ingresarCarga, manana, registrarCierre, registrarError } from './db';
 import { AGENDADA, ahoraChile, inicioDiaChileUTC, esCerrada, esFinalizada, leerEstados, leerExport, sumarDias, tocaDescarga, type Celda } from './logic';
 import { descargarWFM } from './robot';
+import { CIUDADES, ciudadDe, proponerRutas, type OrdenRuta, type Tecnico } from './rutas';
+import { geocodificar, matrizViaje, recorrido } from './geo';
+import { norm } from './logic';
 import { correoListo, enviarCorreo, htmlInvitacion } from './mail';
 
 type Ctx = { Bindings: Env; Variables: { u: Usuario } };
@@ -161,6 +164,7 @@ const tablas = {
   reglas: { tabla: 'reglas_zona', pk: 'comuna', cols: ['comuna', 'grupo', 'aislada'] },
   usuarios: { pk: 'email', cols: ['email', 'nombre', 'rol', 'despacho', 'zona', 'activo'] },
   turnos: { tabla: 'config_turnos', pk: 'turno', cols: ['turno', 'hora_inicio', 'hora_fin'] },
+  tecnicos: { pk: 'nombre', cols: ['nombre', 'recurso_id', 'ciudad', 'direccion', 'comuna', 'lat', 'lng', 'solo_reparaciones', 'activo'] },
 } as Record<string, { tabla?: string; pk: string; cols: string[] }>;
 
 app.get('/api/m/:t', async c => {
@@ -180,6 +184,17 @@ app.put('/api/m/:t', requiere('ADMIN'), async c => {
   if (tabla === 'grupos') {
     if (!['RM', 'NORTE'].includes(String(row.zona))) return c.json({ error: 'La zona del grupo debe ser RM o NORTE' }, 400);
     row.por_defecto = Number(row.por_defecto) ? 1 : 0; row.activo = Number(row.activo ?? 1) ? 1 : 0;
+  }
+  if (tabla === 'tecnicos') {
+    row.nombre = norm(String(row.nombre));
+    row.solo_reparaciones = Number(row.solo_reparaciones) ? 1 : 0; row.activo = Number(row.activo ?? 1) ? 1 : 0;
+    const antes = await c.env.DB.prepare('SELECT direccion,comuna FROM tecnicos WHERE nombre=?').bind(row.nombre).first<{ direccion: string; comuna: string }>();
+    const cambio = !antes || antes.direccion !== row.direccion || antes.comuna !== row.comuna;
+    if (row.direccion && (cambio || !row.lat || !row.lng)) {
+      const g = await geocodificar(String(row.direccion), String(row.comuna || ''));
+      if (g) { row.lat = g[0]; row.lng = g[1]; } else if (cambio) { row.lat = null; row.lng = null; }
+    }
+    if (!row.ciudad && row.comuna) row.ciudad = ciudadDe('NORTE', String(row.comuna)) ?? 'RM';
   }
   const vals = t.cols.map(k => (row[k] === '' ? null : row[k] ?? null));
   const existia = await c.env.DB.prepare(`SELECT 1 FROM ${tabla} WHERE ${t.pk}=?`).bind(row[t.pk]).first();
@@ -205,6 +220,87 @@ app.delete('/api/m/:t/:pk', requiere('ADMIN'), async c => {
   await c.env.DB.prepare(`DELETE FROM ${t.tabla ?? c.req.param('t')} WHERE ${t.pk}=?`).bind(c.req.param('pk')).run();
   await audit(c.env, c.get('u'), 'BORRAR_' + c.req.param('t').toUpperCase(), null, { pk: c.req.param('pk') });
   return c.json({ ok: true });
+});
+
+// ---------- Técnicos, mapas y rutas ----------
+// Carga masiva de técnicos (domicilios desde BIO Personas). Geocodifica a 1 por segundo (política de Nominatim).
+// La ciudad de cada técnico se deduce de dónde trabajó en WFM (comuna más frecuente de sus órdenes).
+app.post('/api/tecnicos/importar', requiere('ADMIN'), async c => {
+  const filas = await c.req.json<{ nombre: string; direccion: string; comuna?: string; ciudad?: string; recurso_id?: string }[]>();
+  const SOLO_REP = ['GONZALO VASQUEZ', 'CARLOS CARELA'];
+  const hist = (await c.env.DB.prepare(`SELECT tecnico, zona, comuna, COUNT(*) n FROM ordenes WHERE tecnico<>'' GROUP BY tecnico, zona, comuna`).all<{ tecnico: string; zona: string; comuna: string; n: number }>()).results;
+  const ciudadTec = new Map<string, Record<string, number>>();
+  for (const h of hist) {
+    const ciu = ciudadDe(h.zona, h.comuna); if (!ciu) continue;
+    const k = norm(h.tecnico), m = ciudadTec.get(k) ?? {}; m[ciu] = (m[ciu] ?? 0) + h.n; ciudadTec.set(k, m);
+  }
+  const nombreCiudad = Object.fromEntries(CIUDADES.map(x => [x.id, x.id === 'RM' ? 'Región Metropolitana' : x.nombre]));
+  let ok = 0; const sinCiudad: string[] = [], sinUbicar: string[] = [];
+  for (const f of filas.slice(0, 250)) {
+    const nombre = norm(f.nombre || ''); if (!nombre) continue;
+    const comuna = norm(f.comuna || '').replace(/^-$/, '');
+    const conteo = ciudadTec.get(nombre);
+    const ciudad = f.ciudad || (comuna ? ciudadDe('NORTE', comuna) : null) || (conteo ? Object.entries(conteo).sort((a, b) => b[1] - a[1])[0][0] : null);
+    const dir = (f.direccion || '').replace(/^-$/, '').trim();
+    let g: [number, number] | null = null;
+    if (!ciudad) sinCiudad.push(nombre);
+    else if (dir) { g = await geocodificar(dir, comuna || nombreCiudad[ciudad]); await new Promise(r => setTimeout(r, 1100)); }
+    if (ciudad && dir && !g) sinUbicar.push(nombre);
+    const solo = SOLO_REP.some(n => n.split(' ').every(p => nombre.includes(p))) ? 1 : 0;
+    await c.env.DB.prepare(`INSERT INTO tecnicos (nombre,recurso_id,ciudad,direccion,comuna,lat,lng,solo_reparaciones,activo) VALUES (?,?,?,?,?,?,?,?,1)
+      ON CONFLICT(nombre) DO UPDATE SET recurso_id=excluded.recurso_id, ciudad=COALESCE(excluded.ciudad, tecnicos.ciudad), direccion=excluded.direccion,
+      comuna=excluded.comuna, lat=COALESCE(excluded.lat, tecnicos.lat), lng=COALESCE(excluded.lng, tecnicos.lng),
+      solo_reparaciones=MAX(tecnicos.solo_reparaciones, excluded.solo_reparaciones), actualizado=datetime('now')`)
+      .bind(nombre, f.recurso_id || null, ciudad, dir || null, comuna || null, g?.[0] ?? null, g?.[1] ?? null, solo).run();
+    ok++;
+  }
+  await audit(c.env, c.get('u'), 'IMPORTAR_TECNICOS', null, { total: ok, sin_ciudad: sinCiudad.length, sin_ubicar: sinUbicar.length });
+  return c.json({ importados: ok, sin_ciudad: sinCiudad, sin_ubicar: sinUbicar });
+});
+
+// Columnas que trae el export WFM (diagnóstico para el administrador)
+app.get('/api/wfm-columnas', requiere('ADMIN'), async c => c.json((await c.env.DB.prepare('SELECT * FROM wfm_columnas ORDER BY archivo, idx').all()).results));
+
+const ESTADOS_FUERA = ['RECHAZA', 'CANCELADA', 'DUPLICADA', 'REAGENDA', 'DIRECCION ERRADA'];
+async function ordenesCiudad(env: Env, fecha: string, ciudad: string) {
+  const r = await env.DB.prepare(`SELECT id_ofsc,tipo_actividad,bloque,comuna,direccion,zona,despacho,estado_coord,tecnico,recurso,lat,lng,duracion_min,retirada,en_wfm
+    FROM ordenes WHERE fecha_agenda=? ${ciudad === 'RM' ? "AND zona='RM'" : "AND zona='NORTE'"}`).bind(fecha).all<Record<string, any>>();
+  return r.results.filter(o => ciudadDe(o.zona, o.comuna) === ciudad);
+}
+
+app.get('/api/mapa', async c => {
+  const u = c.get('u'), fecha = c.req.query('fecha') || manana(), ciudad = c.req.query('ciudad') || 'RM';
+  const ords = await ordenesCiudad(c.env, fecha, ciudad);
+  const tec = NIVEL[u.rol] >= 2 ? (await c.env.DB.prepare('SELECT nombre,lat,lng,solo_reparaciones FROM tecnicos WHERE ciudad=? AND activo=1 AND lat IS NOT NULL').bind(ciudad).all()).results : [];
+  return c.json({ ciudades: CIUDADES, ciudad, ordenes: ords, tecnicos: tec });
+});
+
+// Contador de distancias: recorrido por calles entre los ID OFSC en el orden dado
+app.post('/api/distancias', async c => {
+  const { ids } = await c.req.json<{ ids: string[] }>();
+  const lista = [...new Set((ids || []).map(x => String(x).trim()).filter(Boolean))].slice(0, 25);
+  if (lista.length < 2) return c.json({ error: 'Ingresa al menos 2 ID OFSC' }, 400);
+  const r = await c.env.DB.prepare(`SELECT id_ofsc,direccion,comuna,lat,lng FROM ordenes WHERE id_ofsc IN (${lista.map(() => '?').join(',')})`).bind(...lista).all<Record<string, any>>();
+  const por = new Map(r.results.map(o => [o.id_ofsc, o]));
+  const faltan = lista.filter(id => !por.get(id)?.lat);
+  if (faltan.length) return c.json({ error: `Sin ubicación en WFM: ${faltan.join(', ')}` }, 400);
+  const pts = lista.map(id => [por.get(id)!.lat, por.get(id)!.lng] as [number, number]);
+  const rec = await recorrido(pts);
+  return c.json({ puntos: lista.map(id => por.get(id)), ...rec, total_km: Math.round(rec.tramos.reduce((t, x) => t + x.km, 0) * 10) / 10, total_min: rec.tramos.reduce((t, x) => t + x.min, 0) });
+});
+
+// Propuesta de rutas por técnico para una ciudad y fecha
+app.get('/api/rutas', requiere('SUPERVISOR'), async c => {
+  const fecha = c.req.query('fecha') || manana(), ciudad = c.req.query('ciudad') || 'RM';
+  const minimo = Math.max(1, Number(c.req.query('minimo') || 4));
+  const todas = (await ordenesCiudad(c.env, fecha, ciudad)).filter(o => o.en_wfm && !o.retirada && !ESTADOS_FUERA.includes(o.estado_coord));
+  const ords = todas.filter(o => o.lat != null && o.lng != null) as unknown as (OrdenRuta & Record<string, any>)[];
+  const tecs = (await c.env.DB.prepare('SELECT nombre,lat,lng,solo_reparaciones FROM tecnicos WHERE ciudad=? AND activo=1 AND lat IS NOT NULL').bind(ciudad).all<Tecnico>()).results;
+  const sinTec = (await c.env.DB.prepare('SELECT nombre FROM tecnicos WHERE ciudad=? AND activo=1 AND lat IS NULL').bind(ciudad).all<{ nombre: string }>()).results.map(x => x.nombre);
+  const m = await matrizViaje([...tecs.map(t => [t.lat, t.lng] as [number, number]), ...ords.map(o => [o.lat, o.lng] as [number, number])]);
+  const p = proponerRutas(tecs, ords.map(o => ({ ...o, duracion: o.duracion_min })), m, { minimo });
+  return c.json({ fecha, ciudad, fuente: m.fuente, ...p, tecnicos: tecs, ordenes: ords,
+    sin_ubicacion: todas.filter(o => o.lat == null).map(o => o.id_ofsc), tecnicos_sin_domicilio: sinTec });
 });
 
 // Horarios de despacho (rotación semanal: APERTURA / CIERRE / COMPLETO / LIBRE / VAC / DSO)

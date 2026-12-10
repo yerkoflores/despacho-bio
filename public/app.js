@@ -20,7 +20,7 @@ const tag = e => `<span class="tag ${e === 'CONFIRMADA' ? 'CONFIRMADA' : e === '
 const nivel = () => NIVEL[S.me.rol];
 
 const VISTAS = [
-  ['bandeja', 'Bandeja', 1], ['dashboard', 'Dashboard', 2], ['supervision', 'Supervisión', 2], ['cargas', 'Cargas WFM', 2],
+  ['bandeja', 'Bandeja', 1], ['mapa', 'Mapa', 1], ['rutas', 'Rutas', 2], ['dashboard', 'Dashboard', 2], ['supervision', 'Supervisión', 2], ['cargas', 'Cargas WFM', 2],
   ['historial', 'Historial estados', 2], ['horarios', 'Horarios', 2], ['admin', 'Administración', 3],
 ];
 
@@ -68,19 +68,20 @@ function vBandeja() {
   ${sup ? `<select id="fd" aria-label="Despacho"><option value="">Todos los despachos</option><option value="-" ${S.fd === '-' ? 'selected' : ''}>Sin despacho</option>${S.desp.map(d => `<option ${d.nombre === S.fd ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select>` : ''}
   <select id="f" aria-label="Estado">${['TODOS', ...S.me.estados].map(e => `<option ${e === S.f ? 'selected' : ''}>${e}</option>`).join('')}</select>
   <input id="q" placeholder="Buscar ID, comuna, cliente o teléfono" value="${esc(S.q)}" aria-label="Buscar" style="width:19em"></div>
-  <div class="panel scroll"><table class="stack bandeja"><thead><tr><th>ID OFSC</th><th>Comuna</th><th>Bloque</th><th>Cliente</th><th>Teléfono</th><th>Plan</th>${sup ? '<th>Despacho</th>' : ''}<th>Estado coordinación</th><th>Observaciones</th>${sup ? '<th>Gestión</th>' : ''}</tr></thead><tbody>
+  <div class="panel scroll"><table class="stack bandeja"><thead><tr><th>ID OFSC</th><th>Comuna</th><th>Bloque</th><th>Cliente</th><th>Dirección</th><th>Teléfono</th><th>Plan</th>${sup ? '<th>Despacho</th>' : ''}<th>Estado coordinación</th><th>Observaciones</th>${sup ? '<th>Gestión</th>' : ''}</tr></thead><tbody>
   ${L.map(o => `<tr class="${o.en_wfm ? '' : 'wfm0'}" title="${o.en_wfm ? '' : 'Ya no aparece en WFM'}">
    <td><a href="#" data-hist="${esc(o.id_ofsc)}">${esc(o.id_ofsc)}</a>${o.tipo_carga === 'MISMO DIA' ? ' <span class="tag">Mismo día</span>' : ''}${o.tecnico ? `<span class="tec">${esc(o.tecnico)}</span>` : ''}</td>
    <td>${esc(o.comuna)}${o.aislada ? ' <span class="ais" title="Comuna aislada">⚠</span>' : ''}</td>
    <td style="white-space:nowrap">${esc((o.bloque || '').substring(0, 2))}</td>
-   <td class="cli">${esc(o.cliente)}<br><span class="note">${esc(o.direccion)}</span></td>
+   <td class="cli">${esc(o.cliente)}</td>
+   <td class="dir">${esc(o.direccion)}</td>
    <td style="white-space:nowrap">${o.telefono ? `<a href="tel:+${esc(o.telefono)}">${esc(o.telefono)}</a>` : ''}</td>
    <td>${esc(o.plan)}${o.trabajo === 'TRASLADO' ? ' <span class="tag">Traslado</span>' : ''}</td>
    ${sup ? `<td><select data-id="${esc(o.id_ofsc)}" data-k="despacho" aria-label="Despacho"><option value="">Sin asignar</option>${S.desp.filter(d => d.zona === o.zona && d.activo).map(d => `<option ${d.nombre === o.despacho ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select></td>` : ''}
    <td><select data-id="${esc(o.id_ofsc)}" data-k="estado_coord" aria-label="Estado">${S.me.estados.map(e => `<option ${e === o.estado_coord ? 'selected' : ''}>${e}</option>`).join('')}</select></td>
    <td><input data-id="${esc(o.id_ofsc)}" data-k="observaciones" value="${esc(o.observaciones)}" placeholder="Nota de la llamada" aria-label="Observaciones"></td>
    ${sup ? `<td style="white-space:nowrap">${o.gestionada || o.retirada ? `<span class="note">${o.retirada ? 'Retirada' : 'Gestionada'} ${esc(hCL(o.gestion_ts))}</span><br><button class="btn alt" data-dev="${esc(o.id_ofsc)}" ${o.despacho ? '' : 'disabled title="Sin despacho asignado"'}>Devolver</button>` : '<span class="note">Por gestionar</span>'}</td>` : ''}</tr>`).join('')
-   || `<tr><td colspan="10" class="note">${S.ord.length ? 'No hay órdenes con ese filtro.' : 'No hay órdenes para esta fecha.'}</td></tr>`}
+   || `<tr><td colspan="11" class="note">${S.ord.length ? 'No hay órdenes con ese filtro.' : 'No hay órdenes para esta fecha.'}</td></tr>`}
   </tbody></table></div>
   <p class="note">${sup ? 'Una orden queda gestionada cuando el despachador le pone un estado distinto de PENDIENTE y sale de su bandeja. Con Devolver vuelve a su bandeja para corregirla; queda registrado en Historial estados.' : 'Escribe primero la observación y luego elige el estado: al cambiar el estado la orden queda gestionada y sale de tu bandeja. Si te equivocaste, pide a tu supervisor que te la devuelva.'} Las filas atenuadas ya no aparecen en WFM.</p>`;
 }
@@ -165,6 +166,7 @@ const MAESTROS = {
   grupos: { t: 'Grupos de reparto', pk: 'nombre', cols: [['nombre', 'Grupo'], ['zona', 'Zona', ['RM', 'NORTE']], ['por_defecto', 'Por defecto de la zona', ['0', '1']], ['descripcion', 'Descripción'], ['activo', 'Activo', ['1', '0']]] },
   despachos: { t: 'Despachos', pk: 'nombre', cols: [['nombre', 'Nombre'], ['grupo', 'Grupo', () => S.grupos.map(g => g.nombre)], ['zona', 'Zona (la define el grupo)', null, true], ['supervisor', 'Supervisor'], ['activo', 'Activo', ['1', '0']]] },
   reglas: { t: 'Reglas de zona (comuna → grupo)', pk: 'comuna', cols: [['comuna', 'Comuna'], ['grupo', 'Grupo', () => S.grupos.map(g => g.nombre)], ['aislada', 'Comuna aislada', ['0', '1']]] },
+  tecnicos: { t: 'Técnicos (domicilio para rutas)', pk: 'nombre', cols: [['nombre', 'Nombre'], ['recurso_id', 'ID Recurso WFM'], ['ciudad', 'Ciudad', () => CIUDADES.map(c => c[0])], ['direccion', 'Dirección del domicilio'], ['comuna', 'Comuna'], ['lat', 'Latitud'], ['lng', 'Longitud'], ['solo_reparaciones', 'Solo reparaciones', ['0', '1']], ['activo', 'Activo', ['1', '0']]] },
   turnos: { t: 'Horas de cada turno', pk: 'turno', cols: [['turno', 'Turno'], ['hora_inicio', 'Inicio'], ['hora_fin', 'Fin']] },
 };
 const campo = (c, v, id) => {
@@ -225,6 +227,126 @@ function excelHistorial() {
   XLSX.writeFile(wb, `HISTORIAL ESTADOS ${fmtF(S.hd)}${S.hd !== S.hh ? ' a ' + fmtF(S.hh) : ''}.xlsx`);
 }
 
+// ---------- Mapa, distancias y rutas ----------
+const CIUDADES = [['ARICA', 'Arica'], ['IQUIQUE', 'Iquique'], ['ALTO HOSPICIO', 'Alto Hospicio'], ['POZO ALMONTE', 'Pozo Almonte'], ['ANTOFAGASTA', 'Antofagasta'], ['CALAMA', 'Calama'], ['MEJILLONES', 'Mejillones'], ['TOCOPILLA', 'Tocopilla'], ['COPIAPO', 'Copiapó'], ['VALLENAR', 'Vallenar'], ['RM', 'Región Metropolitana']];
+const PALETA = ['#173D6B', '#CC263B', '#1f7a4d', '#a86a00', '#6b3fa0', '#0f7c8a', '#b0418e', '#4d6b17', '#8a4b0f', '#3b5bdb', '#c2410c', '#0e7490'];
+const COLOR_TIPO = t => /instal/i.test(t) ? '#3b82c4' : /repar/i.test(t) ? '#d97706' : /retiro/i.test(t) ? '#7c3aed' : '#0f9d76';
+const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(Math.round(m % 60)).padStart(2, '0')}`;
+let leafletListo;
+function cargarLeaflet() {
+  return leafletListo ??= new Promise((ok, err) => {
+    const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; document.head.appendChild(l);
+    const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js'; sc.onload = ok; sc.onerror = () => err(new Error('No se pudo cargar el mapa')); document.head.appendChild(sc);
+  });
+}
+function nuevoMapa(id, centro, zoom) {
+  const m = L.map(id, { scrollWheelZoom: true }).setView(centro, zoom);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(m);
+  return m;
+}
+const pin = (color, txt = '') => L.divIcon({ className: 'pin', html: `<span style="background:${color}">${esc(txt)}</span>`, iconSize: [22, 22], iconAnchor: [11, 11] });
+const casa = color => L.divIcon({ className: 'pin casa', html: `<span style="background:${color}">⌂</span>`, iconSize: [26, 26], iconAnchor: [13, 13] });
+const selCiudad = (id, v) => `<select id="${id}" aria-label="Ciudad">${CIUDADES.map(([k, n]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
+
+async function vMapa() {
+  S.ciudad ??= S.me.zona === 'NORTE' ? 'ANTOFAGASTA' : 'RM';
+  const d = await api(`/mapa?fecha=${$('fecha').value}&ciudad=${encodeURIComponent(S.ciudad)}`);
+  S.mapaData = d;
+  const con = d.ordenes.filter(o => o.lat != null), sin = d.ordenes.length - con.length;
+  setTimeout(() => dibujarMapa(d), 0);
+  return `<div class="row"><h2>Mapa de órdenes</h2>${selCiudad('ciudad', S.ciudad)}
+  <span class="note">${con.length} órdenes en el mapa${sin ? ` · ${sin} sin ubicación en WFM` : ''}</span>
+  <span class="leg">${[['Instalación', '#3b82c4'], ['Reparación', '#d97706'], ['Postventa', '#0f9d76'], ['Retiro', '#7c3aed']].map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join('')}${nivel() >= 2 ? '<span><i style="background:#173D6B"></i>Domicilio técnico</span>' : ''}</span></div>
+  <div class="mapgrid"><div id="mapa" class="mapa"></div>
+  <div class="panel"><h2 class="ph">Contador de distancias</h2>
+  <p class="note" style="margin-top:0">Escribe los ID OFSC en el orden del recorrido (uno por línea o separados por coma), o haz clic en los puntos del mapa para agregarlos.</p>
+  <textarea id="dids" rows="5" style="width:100%" placeholder="128500670&#10;128721310">${esc(S.dids || '')}</textarea>
+  <p><button class="btn" id="dcalc">Calcular distancia</button> <button class="btn alt" id="dlimp">Limpiar</button></p>
+  <div id="dres"></div></div></div>`;
+}
+function dibujarMapa(d) {
+  cargarLeaflet().then(() => {
+    const c = d.ciudades.find(x => x.id === d.ciudad);
+    if (S.map) S.map.remove();
+    const m = S.map = nuevoMapa('mapa', c.centro, c.zoom);
+    const pts = [];
+    for (const o of d.ordenes.filter(o => o.lat != null)) {
+      pts.push([o.lat, o.lng]);
+      L.marker([o.lat, o.lng], { icon: pin(COLOR_TIPO(o.tipo_actividad)) }).addTo(m)
+        .bindTooltip(`<b>${esc(o.id_ofsc)}</b> · ${esc(o.tipo_actividad)}<br>${esc(o.direccion)}, ${esc(o.comuna)}<br>Bloque ${esc(o.bloque)} · ${esc(o.estado_coord)}<br>Despacho: ${esc(o.despacho || '—')}${o.tecnico ? '<br>Técnico WFM: ' + esc(o.tecnico) : ''}`)
+        .on('click', () => { const t = $('dids'); if (t) { t.value = (t.value.trim() ? t.value.trim() + '\n' : '') + o.id_ofsc; S.dids = t.value; } });
+    }
+    for (const t of d.tecnicos) L.marker([t.lat, t.lng], { icon: casa('#173D6B') }).addTo(m).bindTooltip(`Domicilio de ${esc(t.nombre)}${t.solo_reparaciones ? ' (solo reparaciones)' : ''}`);
+    if (pts.length > 1) m.fitBounds(pts, { padding: [30, 30], maxZoom: 15 });
+  }).catch(fail);
+}
+async function calcularDistancia() {
+  const ids = $('dids').value.split(/[\s,;]+/).filter(Boolean); S.dids = $('dids').value;
+  const r = await api('/distancias', { method: 'POST', body: { ids } });
+  $('dres').innerHTML = `<table><thead><tr><th>Tramo</th><th class="n">km</th><th class="n">min</th></tr></thead><tbody>
+  ${r.tramos.map((t, i) => `<tr><td>${esc(r.puntos[i].id_ofsc)} → ${esc(r.puntos[i + 1].id_ofsc)}</td><td class="n">${t.km}</td><td class="n">${t.min}</td></tr>`).join('')}
+  <tr style="font-weight:700"><td>Total</td><td class="n">${r.total_km}</td><td class="n">${r.total_min}</td></tr></tbody></table>
+  <p class="note">${r.fuente === 'calles' ? 'Distancia por calles; el tiempo incluye 15 % por tráfico.' : 'Estimación en línea recta (el servicio de calles no respondió).'}</p>`;
+  if (S.map) { S.ruta?.remove(); S.ruta = L.polyline(r.trazado, { color: '#CC263B', weight: 4 }).addTo(S.map); S.map.fitBounds(S.ruta.getBounds(), { padding: [30, 30] }); }
+}
+
+async function vRutas() {
+  S.rciudad ??= S.me.zona === 'NORTE' ? 'ANTOFAGASTA' : 'RM';
+  const d = S.rdata && S.rdata.ciudad === S.rciudad && S.rdata.fecha === $('fecha').value ? S.rdata : null;
+  const cab = `<div class="row"><h2>Rutas propuestas por técnico</h2>${selCiudad('rciudad', S.rciudad)}
+  <button class="btn" id="rprop">${d ? 'Recalcular' : 'Proponer rutas'}</button>${d ? '<button class="btn alt" id="rxls">Exportar a Excel</button>' : ''}</div>`;
+  if (!d) return cab + `<p class="note">Elige la ciudad y presiona Proponer rutas. Se usan las órdenes de la fecha de agenda con ubicación en WFM (sin las rechazadas, canceladas, duplicadas, reagendadas ni con dirección errada) y los técnicos con domicilio cargado en Administración › Técnicos. Cada técnico sale de su casa a las 08:00 y recibe al menos 4 actividades; los de solo reparaciones reciben solo reparaciones.</p>`;
+  const ini = 7 * 60, finD = Math.max(21 * 60, ...d.rutas.map(r => r.fin + 30)), w = finD - ini;
+  const x = m => `${(m - ini) / w * 100}%`, ancho = (a, b) => `${Math.max((b - a) / w * 100, .4)}%`;
+  const ords = Object.fromEntries(d.ordenes.map(o => [o.id_ofsc, o]));
+  const horas = []; for (let h = 7; h * 60 <= finD; h++) horas.push(h);
+  setTimeout(() => dibujarRutas(d), 0);
+  return cab + `<div class="kpis"><div class="kpi"><b class="big">${d.rutas.length}</b><span>Técnicos en ruta</span></div>
+  <div class="kpi"><b class="big">${d.rutas.reduce((t, r) => t + r.paradas.length, 0)}</b><span>Actividades asignadas</span></div>
+  <div class="kpi ${d.sin_asignar.length ? 'hl' : ''}"><b class="big">${d.sin_asignar.length}</b><span>Sin asignar</span></div>
+  <div class="kpi"><b class="big">${Math.round(d.rutas.reduce((t, r) => t + r.km, 0))}</b><span>km totales</span></div></div>
+  ${d.tecnicos_sin_domicilio.length ? `<div class="err">Técnicos sin domicilio ubicado (no entran en la propuesta): ${d.tecnicos_sin_domicilio.map(esc).join(', ')}. Corrige su dirección en Administración › Técnicos.</div>` : ''}
+  ${!d.tecnicos.length ? '<div class="err">No hay técnicos con domicilio en esta ciudad. Cárgalos en Administración › Técnicos.</div>' : ''}
+  ${d.sin_ubicacion.length ? `<p class="note">${d.sin_ubicacion.length} órdenes sin coordenadas en WFM quedaron fuera: ${d.sin_ubicacion.map(esc).join(', ')}</p>` : ''}
+  <div class="panel scroll gantt"><div class="gh"><div class="gl">Técnico</div><div class="gt">${horas.map(h => `<span style="left:${x(h * 60)}">${h}</span>`).join('')}</div></div>
+  ${d.rutas.map((r, i) => `<div class="gr"><div class="gl"><i style="background:${PALETA[i % PALETA.length]}"></i>${esc(r.tecnico)} <small>(${r.paradas.length}${r.solo_reparaciones ? ' · rep.' : ''} · ${r.km} km)</small></div><div class="gt">${horas.map(h => `<b style="left:${x(h * 60)}"></b>`).join('')}
+    ${r.paradas.map(p => { const o = ords[p.id_ofsc] || {}; return `<span class="via" style="left:${x(p.llegada - p.viaje_min)};width:${ancho(p.llegada - p.viaje_min, p.llegada)}" title="Viaje ${p.viaje_km} km · ${p.viaje_min} min"></span>${p.inicio > p.llegada ? `<span class="esp" style="left:${x(p.llegada)};width:${ancho(p.llegada, p.inicio)}" title="Espera hasta el bloque"></span>` : ''}<span class="act" style="left:${x(p.inicio)};width:${ancho(p.inicio, p.fin)};background:${COLOR_TIPO(o.tipo_actividad)}" title="${esc(p.id_ofsc)} · ${esc(o.tipo_actividad)}\n${esc(o.direccion)}, ${esc(o.comuna)}\nBloque ${esc(o.bloque)} · ${hhmm(p.inicio)}–${hhmm(p.fin)}\nViaje ${p.viaje_km} km, ${p.viaje_min} min">${esc(p.id_ofsc)}, ${esc((o.tipo_actividad || '').substring(0, 5))}</span>`; }).join('')}</div></div>`).join('')}
+  </div>
+  <p class="note">Gris: viaje · rayado: espera hasta el inicio del bloque · color: actividad (${[['Instalación', '#3b82c4'], ['Reparación', '#d97706'], ['Postventa', '#0f9d76'], ['Retiro', '#7c3aed']].map(([k, c]) => `<b style="color:${c}">${k}</b>`).join(', ')}). ${d.fuente === 'calles' ? 'Tiempos por calles con 15 % extra por tráfico.' : 'Tiempos estimados en línea recta (el servicio de calles no respondió).'} Es una propuesta: no cambia nada en WFM.</p>
+  <div id="rmapa" class="mapa" style="height:460px"></div>
+  ${d.sin_asignar.length ? `<div class="panel scroll"><h2 class="ph">Sin asignar</h2><table><thead><tr><th>ID OFSC</th><th>Tipo</th><th>Bloque</th><th>Dirección</th><th>Motivo</th></tr></thead><tbody>${d.sin_asignar.map(s => { const o = ords[s.id_ofsc] || {}; return `<tr><td>${esc(s.id_ofsc)}</td><td>${esc(o.tipo_actividad)}</td><td>${esc(o.bloque)}</td><td>${esc(o.direccion)}, ${esc(o.comuna)}</td><td>${esc(s.motivo)}</td></tr>`; }).join('')}</tbody></table></div>` : ''}
+  <div class="panel scroll"><h2 class="ph">Detalle de rutas</h2><table><thead><tr><th>Técnico</th><th class="n">#</th><th>ID OFSC</th><th>Tipo</th><th>Bloque</th><th>Dirección</th><th>Llegada</th><th>Inicio</th><th>Fin</th><th class="n">Viaje km</th><th class="n">Viaje min</th><th>Técnico hoy en WFM</th></tr></thead><tbody>
+  ${d.rutas.flatMap(r => r.paradas.map((p, k) => { const o = ords[p.id_ofsc] || {}; return `<tr><td>${k ? '' : esc(r.tecnico)}</td><td class="n">${k + 1}</td><td>${esc(p.id_ofsc)}</td><td>${esc(o.tipo_actividad)}</td><td>${esc(o.bloque)}</td><td>${esc(o.direccion)}, ${esc(o.comuna)}</td><td>${hhmm(p.llegada)}</td><td>${hhmm(p.inicio)}</td><td>${hhmm(p.fin)}</td><td class="n">${p.viaje_km}</td><td class="n">${p.viaje_min}</td><td>${esc(o.tecnico || '')}</td></tr>`; })).join('')}</tbody></table></div>`;
+}
+function dibujarRutas(d) {
+  if (!$('rmapa')) return;
+  cargarLeaflet().then(() => {
+    const c = CIUDADES.find(x => x[0] === d.ciudad);
+    if (S.rmap) S.rmap.remove();
+    const m = S.rmap = nuevoMapa('rmapa', [-33.45, -70.65], 11);
+    const ords = Object.fromEntries(d.ordenes.map(o => [o.id_ofsc, o])), tec = Object.fromEntries(d.tecnicos.map(t => [t.nombre, t]));
+    const todos = [];
+    d.rutas.forEach((r, i) => {
+      const col = PALETA[i % PALETA.length], t = tec[r.tecnico];
+      const linea = [[t.lat, t.lng], ...r.paradas.map(p => [ords[p.id_ofsc].lat, ords[p.id_ofsc].lng])];
+      todos.push(...linea);
+      L.polyline(linea, { color: col, weight: 3, opacity: .85 }).addTo(m);
+      L.marker([t.lat, t.lng], { icon: casa(col) }).addTo(m).bindTooltip(`Domicilio de ${esc(r.tecnico)}`);
+      r.paradas.forEach((p, k) => { const o = ords[p.id_ofsc]; L.marker([o.lat, o.lng], { icon: pin(col, k + 1) }).addTo(m).bindTooltip(`<b>${esc(r.tecnico)}</b> · parada ${k + 1}<br>${esc(p.id_ofsc)} · ${esc(o.tipo_actividad)}<br>${esc(o.direccion)}<br>${hhmm(p.inicio)}–${hhmm(p.fin)}`); });
+    });
+    for (const s of d.sin_asignar) { const o = ords[s.id_ofsc]; if (o) L.marker([o.lat, o.lng], { icon: pin('#888', '?') }).addTo(m).bindTooltip(`${esc(s.id_ofsc)}: ${esc(s.motivo)}`); }
+    if (todos.length) m.fitBounds(todos, { padding: [30, 30] });
+  }).catch(fail);
+}
+function excelRutas() {
+  const d = S.rdata, ords = Object.fromEntries(d.ordenes.map(o => [o.id_ofsc, o]));
+  const filas = d.rutas.flatMap(r => r.paradas.map((p, k) => { const o = ords[p.id_ofsc] || {}; return [r.tecnico, k + 1, p.id_ofsc, o.tipo_actividad, o.bloque, o.direccion, o.comuna, hhmm(p.llegada), hhmm(p.inicio), hhmm(p.fin), p.viaje_km, p.viaje_min, o.tecnico || '']; }));
+  for (const s of d.sin_asignar) { const o = ords[s.id_ofsc] || {}; filas.push(['SIN ASIGNAR', '', s.id_ofsc, o.tipo_actividad, o.bloque, o.direccion, o.comuna, '', '', '', '', '', s.motivo]); }
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Técnico', 'Orden', 'ID OFSC', 'Tipo de actividad', 'Bloque', 'Dirección', 'Comuna', 'Llegada', 'Inicio', 'Fin', 'Viaje km', 'Viaje min', 'Técnico WFM / motivo'], ...filas]), 'RUTAS');
+  XLSX.writeFile(wb, `RUTAS ${d.ciudad} ${fmtF(d.fecha)}.xlsx`);
+}
+
 // ---------- Dashboard ----------
 const COLOR_EST = { CONFIRMADA: 'var(--ok)', 'SIN CONTACTO': 'var(--warn)', PENDIENTE: '#7d8aa8', REAGENDA: '#3b82c4', ADELANTA: '#2aa198', RECHAZA: 'var(--red)', CANCELADA: '#a33', 'DIRECCION ERRADA': '#b05cc8', DUPLICADA: '#8a6d3b', 'SIN AGENDA': '#555', 'RETIRADA DE BANDEJA': '#CC263B' };
 const sumF = f => { const d = new Date(S.me.hoy + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + f); return d.toISOString().substring(0, 10); };
@@ -263,7 +385,7 @@ async function render() {
   $('tabs').innerHTML = VISTAS.filter(x => nivel() >= x[2]).map(x => `<a href="#${x[0]}" class="${x[0] === v ? 'on' : ''}">${x[1]}</a>`).join('') + (nivel() >= 2 ? '<a href="/monitor" title="Monitor para celular y escritorio">Monitor</a>' : '');
   try {
     if (v === 'bandeja' || v === 'supervision') await cargarOrdenes();
-    $('app').innerHTML = v === 'bandeja' ? vBandeja() : v === 'supervision' ? vSupervision() : v === 'dashboard' ? await vDashboard() : v === 'cargas' ? await vCargas() : v === 'horarios' ? await vHorarios() : v === 'historial' ? await vHistorial() : await vAdmin();
+    $('app').innerHTML = v === 'bandeja' ? vBandeja() : v === 'supervision' ? vSupervision() : v === 'dashboard' ? await vDashboard() : v === 'cargas' ? await vCargas() : v === 'horarios' ? await vHorarios() : v === 'historial' ? await vHistorial() : v === 'mapa' ? await vMapa() : v === 'rutas' ? await vRutas() : await vAdmin();
   } catch (e) { $('app').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 function ruta() {
@@ -286,6 +408,8 @@ document.addEventListener('change', async e => {
     if (t.id === 'z') { S.z = t.value; return render(); }
     if (t.id === 'dd' || t.id === 'dh') { S[t.id] = t.value; if (S.dd > S.dh) S.dh = S.dd; return render(); }
     if (t.id === 'dz') { S.dz = t.value; return render(); }
+    if (t.id === 'ciudad') { S.ciudad = t.value; return render(); }
+    if (t.id === 'rciudad') { S.rciudad = t.value; S.rdata = null; return render(); }
     if (['hd', 'hh', 'hz', 'hdp', 'hes', 'hid', 'hac'].includes(t.id)) { S[t.id] = t.value.trim(); if (S.hd > S.hh) S.hh = S.hd; return render(); }
     if (t.id === 'file') return await subir(t.files);
     if (t.dataset.k === 'estado_coord' && nivel() < 2) {
@@ -304,6 +428,10 @@ document.addEventListener('click', async e => {
   const t = e.target.closest('button,a'); if (!t) return;
   try {
     if (t.id === 'recargar') { sync(); return render(); }
+    if (t.id === 'dcalc') return await calcularDistancia();
+    if (t.id === 'dlimp') { $('dids').value = ''; S.dids = ''; $('dres').innerHTML = ''; S.ruta?.remove(); return; }
+    if (t.id === 'rprop') { t.disabled = true; toast('Calculando rutas…'); S.rdata = await api(`/rutas?fecha=${$('fecha').value}&ciudad=${encodeURIComponent(S.rciudad)}`).finally(() => { t.disabled = false; }); return render(); }
+    if (t.id === 'rxls') return excelRutas();
     if (t.id === 'hxls') { if (!S.hist?.length) return toast('No hay cambios para exportar'); return excelHistorial(); }
     if (t.id === 'dist') { const r = await api('/distribuir', { method: 'POST', body: { fecha: $('fecha').value } }); toast(`${r.asignadas} órdenes repartidas`); return render(); }
     if (t.id === 'xls') { const f = $('fecha').value; return excel(`CARGA ${fmtF(f).substring(0, 5).replace('-', '.')}.xlsx`, [['CARGA RM', S.ord.filter(o => o.zona === 'RM')], ['CARGA NORTE', S.ord.filter(o => o.zona === 'NORTE')]]); }
@@ -328,8 +456,9 @@ document.addEventListener('click', async e => {
     if (t.dataset.save) {
       const m = S.maestro || 'usuarios', def = MAESTROS[m], i = t.dataset.save;
       const row = Object.fromEntries(def.cols.filter(c => !c[3]).map(c => [c[0], $(`m${i}_${def.cols.indexOf(c)}`).value.trim()]));
-      ['activo', 'aislada', 'por_defecto'].forEach(k => { if (k in row) row[k] = +row[k]; });
-      for (const k of ['comuna', 'nombre', 'despacho', 'grupo']) if (row[k] && !(m === 'usuarios' && k === 'nombre')) row[k] = row[k].toUpperCase();
+      ['activo', 'aislada', 'por_defecto', 'solo_reparaciones'].forEach(k => { if (k in row) row[k] = +row[k]; });
+      ['lat', 'lng'].forEach(k => { if (k in row) row[k] = row[k] === '' ? null : +String(row[k]).replace(',', '.'); });
+      for (const k of ['comuna', 'nombre', 'despacho', 'grupo']) if (row[k] && typeof row[k] === 'string' && !(m === 'usuarios' && k === 'nombre')) row[k] = row[k].toUpperCase();
       if (row.email) row.email = row.email.toLowerCase();
       const r = await api('/m/' + m, { method: 'PUT', body: row });
       toast(r.invitacion === 'enviada' ? `Usuario creado e invitación enviada a ${row.email}` : r.invitacion ? `Usuario creado. Invitación no enviada: ${r.invitacion}` : 'Guardado'); if (m === 'despachos' || m === 'grupos') S.desp = []; return render();
