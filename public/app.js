@@ -176,7 +176,8 @@ const campo = (c, v, id) => {
   let ops = typeof c[2] === 'function' ? c[2]() : c[2];
   if (!ops) return `<input id="${id}" value="${esc(v)}">`;
   if (v && !ops.includes(String(v))) ops = [String(v), ...ops];
-  return `<select id="${id}">${ops.map(o => `<option ${String(v ?? '') === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+  const sino = ops.length === 2 && ops.includes('0') && ops.includes('1');   // campos Sí/No: se guardan como 1/0
+  return `<select id="${id}">${ops.map(o => `<option value="${esc(o)}" ${String(v ?? '') === o ? 'selected' : ''}>${sino ? (o === '1' ? 'Sí' : 'No') : esc(o)}</option>`).join('')}</select>`;
 };
 async function vAdmin() {
   const m = S.maestro || 'usuarios', def = MAESTROS[m];
