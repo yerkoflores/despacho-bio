@@ -16,7 +16,7 @@ const ESTADOS = ['PENDIENTE', 'CONFIRMADA WHATSAPP', 'CONFIRMADA DIAL', 'CONFIRM
   'DIRECCION ERRADA', 'DUPLICADA', 'SIN AGENDA'];
 // Estados que ya no se ofrecen pero pueden existir en órdenes antiguas
 const ESTADOS_ANTIGUOS = ['CONFIRMADA'];
-const RESPALDO: Record<string, 'IMAGEN' | 'AUDIO'> = { 'CONFIRMADA WHATSAPP': 'IMAGEN', 'CONFIRMADA LLAMADA': 'AUDIO' };
+const RESPALDO: Record<string, 'IMAGEN' | 'AUDIO'> = { 'CONFIRMADA WHATSAPP': 'IMAGEN', 'CONFIRMADA DIAL': 'AUDIO' };
 const NIVEL = { DESPACHADOR: 1, SUPERVISOR: 2, ADMIN: 3 } as const;
 
 app.use('/api/*', async (c, next) => {
@@ -64,7 +64,7 @@ app.patch('/api/ordenes/:id', async c => {
   // Confirmar por WhatsApp exige imagen de la conversación; por llamada, el audio
   const respaldo = cambiaEstado ? RESPALDO[String(b.estado_coord)] : undefined;
   if (respaldo && !(await c.env.DB.prepare('SELECT 1 FROM adjuntos WHERE id_ofsc=? AND tipo=? LIMIT 1').bind(id, respaldo).first()))
-    return c.json({ error: respaldo === 'IMAGEN' ? 'Adjunta la imagen de la conversación de WhatsApp para confirmar' : 'Adjunta el audio de la llamada para confirmar' }, 400);
+    return c.json({ error: respaldo === 'IMAGEN' ? 'Adjunta la imagen de la conversación de WhatsApp para confirmar' : 'Adjunta el audio del Dial para confirmar' }, 400);
   if (cambiaEstado) {
     set.push('estado_coord=?'); args.push(b.estado_coord);
     // Gestionada = tiene un estado distinto de PENDIENTE (queda en la bandeja; cada cambio va al historial)

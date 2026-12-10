@@ -389,13 +389,13 @@ async function guardarOrden(id, src, body) {
 }
 
 // ---------- Respaldo de confirmación: imagen (WhatsApp) o audio (llamada) ----------
-const RESPALDO = { 'CONFIRMADA WHATSAPP': 'IMAGEN', 'CONFIRMADA LLAMADA': 'AUDIO' };
+const RESPALDO = { 'CONFIRMADA WHATSAPP': 'IMAGEN', 'CONFIRMADA DIAL': 'AUDIO' };
 const clip = (o, src) => o.adjuntos ? `<a href="#" class="tec clip" data-adjs="${esc(o.id_ofsc)}">📎 ${o.adjuntos} respaldo${o.adjuntos > 1 ? 's' : ''}</a>` : '';
 function pedirRespaldo(id, src, estado) {
   const tipo = RESPALDO[estado], img = tipo === 'IMAGEN';
   S.adelPend = id; S.resp = { id, src, estado, tipo, archivo: null };
   $('dlgc').innerHTML = `<h2 style="margin:0 0 8px">${esc(estado)} · orden ${esc(id)}</h2>
-    <p>${img ? 'Adjunta la <b>imagen de la conversación de WhatsApp</b> con el cliente. Puedes elegir el archivo o pegar una captura con Ctrl+V.' : 'Adjunta el <b>archivo de audio de la llamada</b> con el cliente (mp3, m4a, wav, ogg…).'}</p>
+    <p>${img ? 'Adjunta la <b>imagen de la conversación de WhatsApp</b> con el cliente. Puedes elegir el archivo o pegar una captura con Ctrl+V.' : 'Adjunta el <b>archivo de audio del Dial</b> con el cliente (mp3, m4a, wav, ogg…).'}</p>
     <p><input type="file" id="respf" accept="${img ? 'image/*' : 'audio/*,.m4a,.amr,.3gp,.opus'}"></p>
     <div id="respv" class="respv"></div>
     <p style="margin-top:12px"><button class="btn" id="respok" disabled>Subir y confirmar</button></p>`;
@@ -433,7 +433,7 @@ async function subirRespaldo() {
 }
 async function verRespaldos(id) {
   const L = await api('/ordenes/' + encodeURIComponent(id) + '/adjuntos');
-  $('dlgc').innerHTML = `<h2 style="margin:0 0 8px">Respaldos de la orden ${esc(id)}</h2>` + (L.map(a => `<div class="respv"><p class="note">${a.tipo === 'IMAGEN' ? 'Imagen WhatsApp' : 'Audio llamada'} · ${esc(hCL(a.creado))} · ${esc(a.usuario)} · <a href="/api/adjuntos/${a.id}" target="_blank" rel="noopener">abrir</a></p>${a.tipo === 'IMAGEN' ? `<img src="/api/adjuntos/${a.id}" alt="Conversación">` : `<audio controls preload="none" src="/api/adjuntos/${a.id}"></audio>`}</div>`).join('') || '<p class="note">Sin respaldos.</p>');
+  $('dlgc').innerHTML = `<h2 style="margin:0 0 8px">Respaldos de la orden ${esc(id)}</h2>` + (L.map(a => `<div class="respv"><p class="note">${a.tipo === 'IMAGEN' ? 'Imagen WhatsApp' : 'Audio Dial'} · ${esc(hCL(a.creado))} · ${esc(a.usuario)} · <a href="/api/adjuntos/${a.id}" target="_blank" rel="noopener">abrir</a></p>${a.tipo === 'IMAGEN' ? `<img src="/api/adjuntos/${a.id}" alt="Conversación">` : `<audio controls preload="none" src="/api/adjuntos/${a.id}"></audio>`}</div>`).join('') || '<p class="note">Sin respaldos.</p>');
   $('dlg').showModal();
 }
 
