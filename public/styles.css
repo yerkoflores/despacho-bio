@@ -134,3 +134,4 @@ header h1{font-size:26px;border-left:1px solid #ffffff55;padding-left:14px}
 .clima .cds{display:flex;gap:6px}.clima .cd{display:grid;justify-items:center;gap:1px;background:#ffffff1f;border-radius:8px;padding:6px 9px;font-size:12px;min-width:54px}
 .clima .cd small{color:#c9d6ea;font-size:11px}.clima .ci{font-size:20px}.clima .note{color:#dbe4f0}
 @media(max-width:700px){.clima .cds{width:100%;justify-content:space-between}.clima .cs{font-size:24px}}
+.clima:empty{display:none}
