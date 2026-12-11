@@ -72,13 +72,14 @@ export async function registrarError(env: Env, origen: string, detalle: string) 
 }
 
 /** Reparte las órdenes sin despacho de una fecha. Devuelve cuántas asignó. */
-export async function distribuir(env: Env, fecha: string, usuario: string): Promise<number> {
+export async function distribuir(env: Env, fecha: string, usuario: string, zona: string | null = null): Promise<number> {
   const db = env.DB;
   const ahora = ahoraChile();
   // El despacho trabaja HOY la agenda de mañana: los turnos que cuentan son los de hoy.
   const diaTurno = fecha > ahora.fecha ? ahora.fecha : fecha;
   const [ord, desp, tur, cfg, reg, gru] = await db.batch([
-    db.prepare('SELECT id_ofsc,zona,comuna,despacho,retirada,tipo_actividad FROM ordenes WHERE fecha_agenda=? AND en_wfm=1').bind(fecha),
+    // zona: un supervisor con zona fija reparte solo su zona
+    db.prepare('SELECT id_ofsc,zona,comuna,despacho,retirada,tipo_actividad FROM ordenes WHERE fecha_agenda=?1 AND en_wfm=1 AND (?2 IS NULL OR zona=?2)').bind(fecha, zona),
     db.prepare('SELECT nombre,zona,grupo,activo FROM despachos'),
     db.prepare('SELECT despacho,turno FROM horarios WHERE fecha=?').bind(diaTurno),
     db.prepare('SELECT turno,hora_inicio,hora_fin FROM config_turnos'),
@@ -94,7 +95,7 @@ export async function distribuir(env: Env, fecha: string, usuario: string): Prom
   const lote = [...asign].map(([id, d]) => up.bind(d, id));
   for (let i = 0; i < lote.length; i += 50) await db.batch(lote.slice(i, i + 50));
   await db.prepare('INSERT INTO auditoria (usuario,accion,detalle) VALUES (?,?,?)')
-    .bind(usuario, 'DISTRIBUIR', JSON.stringify({ fecha, asignadas: asign.size })).run();
+    .bind(usuario, 'DISTRIBUIR', JSON.stringify({ fecha, zona, asignadas: asign.size })).run();
   return asign.size;
 }
 

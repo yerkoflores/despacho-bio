@@ -9,7 +9,7 @@ describe('leerExport', () => {
     const r = leerExport([
       CAB,
       ['-85725', '', 'Almuerzo', '23/10/26', 'Almuerzo', '', 'pendiente', '', '', '', 'Tecnico X', 'dup'],
-      ['8931800', '97600715', 'Retiro-Hogar-Fibra', '23/10/26', 'AM (09:00-14:00)', '7901687-K', 'pendiente', 'IQUIQUE', 'Iquique', 'IVAN R', 'BIO_ZN_B2C_IQUIQUE', 'dup'],
+      ['8931800', '90000001', 'Retiro-Hogar-Fibra', '23/10/26', 'AM (09:00-14:00)', '11111111-1', 'pendiente', 'IQUIQUE', 'Iquique', 'CLIENTE PRUEBA', 'BIO_ZN_B2C_IQUIQUE', 'dup'],
       ['8931801', '1', 'Instalación-Hogar-Fibra', 46333, 'PM (14:00-20:00)', '1-9', 'completada', 'MAIPU', 'MAIPU', 'A', 'BIO_ZRM_B2C_RM', ''],
       ['8931802', '2', 'Instalación-Hogar-Fibra', '24/10/2026', 'PM (14:00-20:00)', '1-9', 'pendiente', 'PEÑALOLÉN', 'Peñalolén', 'B', 'Juan Pérez', ''],
       ['8931802', '2', 'Instalación-Hogar-Fibra', '24/10/2026', 'PM (14:00-20:00)', '1-9', 'pendiente', 'X', 'X', 'B', 'Juan Pérez', ''],

@@ -17,6 +17,12 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit && npx vitest run
       - run: ./scripts/d1-id.sh
+      - run: ./scripts/r2.sh
+      - name: SheetJS actualizado (corrige CVE-2023-30533 y CVE-2024-22363); si el sitio no responde queda la copia del repositorio
+        run: |
+          if curl -fsSL --retry 3 https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js -o /tmp/xlsx.js && head -c 200 /tmp/xlsx.js | grep -q SheetJS; then
+            cp /tmp/xlsx.js public/vendor/xlsx.full.min.js; echo "SheetJS 0.20.3 listo"
+          else echo "::warning::No pude bajar SheetJS 0.20.3; se usa la copia del repositorio"; fi
       - run: npx wrangler d1 migrations apply despacho-bio --remote
       - run: ./scripts/access.sh
       - run: npx wrangler deploy --var ACCESS_AUD:$ACCESS_AUD --var ACCESS_TEAM_DOMAIN:proud-meadow-d603.cloudflareaccess.com

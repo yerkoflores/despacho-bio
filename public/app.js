@@ -105,8 +105,7 @@ function vSupervision() {
   <div class="row"><h2>Balance por despacho</h2>
   <select id="z" aria-label="Zona"><option value="">Todas las zonas</option>${['RM', 'NORTE'].map(z => `<option ${z === S.z ? 'selected' : ''}>${z}</option>`).join('')}</select>
   <button class="btn" id="dist">Repartir sin asignar${sin ? ` (${sin})` : ''}</button>
-  <button class="btn alt" id="xls">Descargar Excel CARGA</button>
-  <button class="btn alt" id="drive">Retiradas para drive (${L.filter(o => o.retirada).length})</button></div>
+  <button class="btn alt" id="xls">Descargar Excel CARGA</button></div>
   <div class="panel"><div class="bars">${ds.map(d => {
     const m = L.filter(o => o.despacho === d.nombre), t = m.length;
     return `<div class="bar"><span class="lbl">${esc(d.nombre)}<small>${esc(d.grupo)}${d.activo ? '' : ' · inactivo'}</small></span><span class="t" style="width:${Math.max(t / max * 100, 2)}%">${COLS.map(([k, c]) => { const v = m.filter(o => bucket(o) === k).length; return v ? `<i style="width:${v / t * 100}%;background:${c}" title="${k}: ${v}"></i>` : ''; }).join('')}</span><b class="big" style="font-size:24px;text-align:right">${t}</b></div>`;
@@ -321,8 +320,8 @@ const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(Math.
 let leafletListo;
 function cargarLeaflet() {
   return leafletListo ??= new Promise((ok, err) => {
-    const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; document.head.appendChild(l);
-    const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js'; sc.onload = ok; sc.onerror = () => err(new Error('No se pudo cargar el mapa')); document.head.appendChild(sc);
+    const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/vendor/leaflet/leaflet.css'; document.head.appendChild(l);
+    const sc = document.createElement('script'); sc.src = '/vendor/leaflet/leaflet.js'; sc.onload = ok; sc.onerror = () => err(new Error('No se pudo cargar el mapa')); document.head.appendChild(sc);
   });
 }
 function nuevoMapa(id, centro, zoom) {
@@ -717,7 +716,6 @@ document.addEventListener('change', async e => {
     }
     if (t.dataset.k === 'observaciones' && !S.ord.some(x => x.id_ofsc === t.dataset.id)) return;   // ya gestionada (se envió con el estado)
     if (t.dataset.k) { await patch(t.dataset.id, { [t.dataset.k]: t.value }); toast('Guardado'); if (t.dataset.k !== 'observaciones') render(); return; }
-    if (t.dataset.ret && t.value) { await patch(t.dataset.ret, { retirada: true, motivo_retiro: t.value }); toast(`Orden ${t.dataset.ret} retirada de bandeja`); return render(); }
     if (t.id === 'hfile' && t.files[0]) { const f = t.files[0]; t.value = ''; return await leerHorarios(f); }
     if (t.dataset.hd) { await api('/horarios', { method: 'PUT', body: [{ despacho: t.dataset.hd, fecha: t.dataset.hf, turno: t.value || 'LIBRE' }] }); toast('Turno guardado'); }
   } catch (err) { fail(err); }
@@ -744,7 +742,6 @@ document.addEventListener('click', async e => {
     if (t.id === 'hxls') { if (!S.hist?.length) return toast('No hay cambios para exportar'); return excelHistorial(); }
     if (t.id === 'dist') { const r = await api('/distribuir', { method: 'POST', body: { fecha: $('fecha').value } }); toast(`${r.asignadas} órdenes repartidas`); return render(); }
     if (t.id === 'xls') { const f = $('fecha').value; return excel(`CARGA ${fmtF(f).substring(0, 5).replace('-', '.')}.xlsx`, [['CARGA RM', S.ord.filter(o => o.zona === 'RM')], ['CARGA NORTE', S.ord.filter(o => o.zona === 'NORTE')]]); }
-    if (t.id === 'drive') { const L = S.ord.filter(o => o.retirada && (!S.z || o.zona === S.z)); if (!L.length) return toast('No hay retiradas'); return excel(`RETIRADAS ${fmtF($('fecha').value)}.xlsx`, [['RETIRADAS', L]]); }
     if (t.id === 'robot') { t.disabled = true; toast('Descargando desde WFM… puede tardar 1 o 2 minutos'); const r = await api('/robot', { method: 'POST' }).finally(() => { t.disabled = false; }); toast(`Listo: ${r.nuevas} nuevas, ${r.actualizadas} actualizadas`); return render(); }
     if (t.id === 'respok') return await subirRespaldo();
     if (t.dataset.eren) {
@@ -761,18 +758,6 @@ document.addEventListener('click', async e => {
       await guardarOrden(id, src, { estado_coord: 'ADELANTA', fecha_adelanto: f, observaciones: obs ? obs.value : undefined });
       S.adelPend = null; $('dlg').close(); toast(`Orden ${id}: ADELANTA al ${fmtF(f)}. Quedó registrado en el historial.`); return render();
     }
-    if (t.dataset.dev) {
-      const o = S.ord.find(x => x.id_ofsc === t.dataset.dev);
-      $('dlgc').innerHTML = `<h2 style="margin:0 0 8px">Devolver orden ${esc(t.dataset.dev)}</h2><p>Vuelve a la bandeja de <b>${esc(o?.despacho)}</b> para que la vuelva a gestionar. Su estado actual (${esc(o?.estado_coord)}) queda en el historial y la orden vuelve a PENDIENTE.</p>
-        <label class="note">Motivo de la devolución<br><input id="devm" style="width:100%" placeholder="Ej: estado mal marcado, era reagenda"></label>
-        <p style="margin-top:12px"><button class="btn" data-devok="${esc(t.dataset.dev)}">Devolver al despachador</button></p>`;
-      return $('dlg').showModal();
-    }
-    if (t.dataset.devok) {
-      const o = await api(`/ordenes/${encodeURIComponent(t.dataset.devok)}/devolver`, { method: 'POST', body: { motivo: $('devm').value } });
-      S.ord = S.ord.map(x => x.id_ofsc === o.id_ofsc ? o : x); $('dlg').close(); toast(`Orden ${o.id_ofsc} devuelta a ${o.despacho}`); return render();
-    }
-    if (t.dataset.undo) { await patch(t.dataset.undo, { retirada: false }); return render(); }
     if (t.dataset.sem) { e.preventDefault(); const d = new Date((S.semana || S.me.hoy) + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + +t.dataset.sem); S.semana = d.toISOString().substring(0, 10); return render(); }
     if (t.dataset.rq) { const [a, b] = t.dataset.rq.split(',').map(Number); S.dd = sumF(a); S.dh = sumF(b); return render(); }
     if (t.id === 'cierre') { t.disabled = true; toast('Bajando el cierre desde WFM…'); let n = 0; for (let f = S.dd; f <= S.dh && f <= S.me.hoy; f = (d => (d.setUTCDate(d.getUTCDate() + 1), d.toISOString().substring(0, 10)))(new Date(f + 'T12:00:00Z'))) n += (await api('/robot/cierre', { method: 'POST', body: { fecha: f } })).cierres; toast(`${n} cierres registrados`); return render(); }

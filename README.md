@@ -4,9 +4,10 @@ Plataforma de despacho para instalaciones Entel. Worker + D1 + Browser Rendering
 
 - `src/logic.ts`: lectura del export WFM (mismas reglas que el Office Script LeerCargaWFM), zonas, hora Chile, reparto.
 - `src/db.ts`: ingreso de cargas (crea nuevas y actualiza solo campos WFM, nunca pisa lo que trabaja el despacho) y reparto en D1.
-- `src/robot.ts`: robot que entra a WFM y exporta la agenda de mañana (selectores por calibrar).
+- `src/robot.ts`: robot que entra a WFM (calibrado 07-12-2026) y baja hoy, mañana, 6 días de carga futura y el cierre de ayer.
 - `src/index.ts`: API y cron (cada hora UTC, filtra 08–18 h Chile cada 2 h).
-- `public/`: interfaz (Bandeja, Supervisión, Cargas WFM, Horarios, Administración).
+- `public/`: interfaz (Bandeja, Supervisión, Dashboard, Carga futura, Mapa, Rutas, Historial, Configuración). Librerías externas copiadas en `public/vendor/` (Leaflet; SheetJS se actualiza a 0.20.3 en cada despliegue).
+- `scripts/r2.sh`: crea y conecta el bucket R2 de adjuntos si la cuenta lo permite (si no, quedan en D1).
 
 ## Desplegar
 ```
@@ -16,7 +17,13 @@ npx wrangler secret put WFM_USUARIO
 npx wrangler secret put WFM_CLAVE
 npx wrangler deploy
 ```
-Luego proteger el dominio con Cloudflare Access (login Microsoft) y definir `ACCESS_AUD` y `ACCESS_TEAM_DOMAIN`.
+Luego proteger el dominio con Cloudflare Access y definir `ACCESS_AUD` y `ACCESS_TEAM_DOMAIN`.
+
+## Seguridad
+- Toda `/api/*` exige usuario activo en `usuarios`; las acciones que cambian datos deben venir desde la propia plataforma (encabezado Origin).
+- Supervisor con zona fija: solo su zona; estados y turnos (globales) solo admin o supervisor sin zona.
+- Adjuntos: solo imágenes y audios de una lista cerrada, máximo 6 por orden; se sirven con `nosniff` y `sandbox`.
+- `DEV_EMAIL` solo funciona en localhost.
 
 ## Local
 `npm run db:migrate:local && npm run dev` (usa `DEV_EMAIL` de `.dev.vars`).
