@@ -22,8 +22,8 @@ const tag = e => `<span class="tag ${/^CONFIRMADA/.test(e || '') ? 'CONFIRMADA' 
 const nivel = () => NIVEL[S.me.rol];
 
 const VISTAS = [
-  ['bandeja', 'Bandeja', 1], ['futura', 'Carga futura', 1], ['mapa', 'Mapa', 1], ['rutas', 'Rutas', 2], ['traslados', 'Traslados', 2], ['dashboard', 'Dashboard', 2], ['supervision', 'Supervisión', 2], ['cargas', 'Cargas WFM', 2],
-  ['historial', 'Historial estados', 2], ['horarios', 'Horarios', 2], ['admin', 'Administración', 3],
+  ['bandeja', 'Bandeja', 1], ['futura', 'Carga futura', 1], ['mapa', 'Mapa', 1], ['rutas', 'Rutas', 2], ['supervision', 'Supervisión', 2], ['dashboard', 'Dashboard', 2],
+  ['historial', 'Historial estados', 2], ['config', 'Configuración', 2],
 ];
 
 async function cargarOrdenes() {
@@ -42,15 +42,21 @@ async function sync() {
   } catch { /* despachador sin acceso a cargas: ok */ }
 }
 
-function kpis(L) {
-  const k = f => L.filter(f).length, act = L.filter(o => !o.retirada), conf = k(o => /^CONFIRMADA/.test(o.estado_coord) && !o.retirada);
+// Tarjetas de resumen (iguales en Bandeja, Supervisión y Monitor):
+// Instalaciones = Por gestionar + Ya gestionadas + Sin contacto + Adelantadas (órdenes vigentes en WFM)
+const esAgendadaE = e => (S.me?.estados_info || []).some(x => x.nombre === e && +x.agendada);
+function kpis(L, sup = nivel() >= 2, rotulo = 'Instalaciones') {
+  const A = L.filter(o => o.en_wfm && !o.retirada), n = f => A.filter(f).length;
+  const pg = n(o => o.estado_coord === 'PENDIENTE'), sc = n(o => o.estado_coord === 'SIN CONTACTO'), ad = n(o => o.estado_coord === 'ADELANTA'), ag = n(o => esAgendadaE(o.estado_coord)), fuera = L.length - A.length;
   return `<div class="kpis">
-  <div class="kpi"><b class="big">${L.length}</b><span>Órdenes</span></div>
-  <div class="kpi"><b class="big">${act.length ? Math.round(conf / act.length * 100) : 0}%</b><span>Confirmadas (${conf})</span></div>
-  <div class="kpi hl"><b class="big">${k(o => o.estado_coord === 'SIN CONTACTO' && !o.retirada)}</b><span>Sin contacto</span></div>
-  <div class="kpi"><b class="big">${k(o => o.estado_coord === 'PENDIENTE' && !o.retirada)}</b><span>Por llamar</span></div>
-  <div class="kpi"><b class="big">${k(o => o.retirada)}</b><span>Retiradas de bandeja</span></div>
-  <div class="kpi"><b class="big">${k(o => !o.despacho && !o.retirada)}</b><span>Sin despacho</span></div></div>`;
+  <div class="kpi"><b class="big">${A.length}</b><span>${rotulo}</span></div>
+  <div class="kpi hl"><b class="big">${pg}</b><span>Por gestionar</span></div>
+  <div class="kpi" title="Con otro estado: confirmadas, reagendadas, rechazadas, etc."><b class="big">${A.length - pg - sc - ad}</b><span>Ya gestionadas</span></div>
+  <div class="kpi"><b class="big">${sc}</b><span>Sin contacto</span></div>
+  <div class="kpi"><b class="big">${ad}</b><span>Adelantadas</span></div>
+  ${sup ? `<div class="kpi"><b class="big">${A.length ? Math.round(ag / A.length * 100) : 0}%</b><span>Agendadas (${ag})</span></div>
+  <div class="kpi"><b class="big">${n(o => !o.despacho)}</b><span>Sin despacho</span></div>` : ''}
+  ${fuera ? `<div class="kpi" title="Filas atenuadas: ya no aparecen en WFM y no se cuentan arriba"><b class="big" style="color:var(--mut)">${fuera}</b><span>Ya no en WFM</span></div>` : ''}</div>`;
 }
 
 // ---------- Bandeja ----------
@@ -61,13 +67,7 @@ function vBandeja() {
     (S.f === 'TODOS' || o.estado_coord === S.f) &&
     (!S.fg || (S.fg === 'GEST' ? (o.gestionada || o.retirada) : !(o.gestionada || o.retirada))) &&
     (!S.q || `${o.id_ofsc} ${o.id_externo} ${o.comuna} ${o.cliente} ${o.rut} ${o.direccion} ${o.telefono}`.toLowerCase().includes(S.q.toLowerCase())));
-  // Despachador: Instalaciones = Por gestionar + Ya gestionadas + Sin contacto + Adelantadas
-  const nE = f => B.filter(f).length, nPend = nE(o => o.estado_coord === 'PENDIENTE'), nSC = nE(o => o.estado_coord === 'SIN CONTACTO'), nAd = nE(o => o.estado_coord === 'ADELANTA');
-  return `${sup ? kpis(B) : `<div class="kpis"><div class="kpi"><b class="big">${B.length}</b><span>Instalaciones</span></div>
-  <div class="kpi hl"><b class="big">${nPend}</b><span>Por gestionar</span></div>
-  <div class="kpi" title="Con otro estado: confirmadas, reagendadas, rechazadas, etc."><b class="big">${B.length - nPend - nSC - nAd}</b><span>Ya gestionadas</span></div>
-  <div class="kpi"><b class="big">${nSC}</b><span>Sin contacto</span></div>
-  <div class="kpi"><b class="big">${nAd}</b><span>Adelantadas</span></div></div>`}
+  return `${kpis(B, sup, sup && ft === 'TODAS' ? 'Órdenes' : 'Instalaciones')}
   <div class="row"><h2>${sup ? 'Bandeja general' : 'Mi bandeja · ' + esc(S.me.despacho || '')}</h2>
   ${sup ? `<select id="ft" aria-label="Tipo de actividad"><option value="INST">Solo instalaciones</option><option value="TODAS" ${ft === 'TODAS' ? 'selected' : ''}>Todas las actividades</option></select>` : ''}
   ${sup ? `<select id="fg" aria-label="Gestión"><option value="">Todas</option><option value="POR" ${S.fg === 'POR' ? 'selected' : ''}>Por gestionar</option><option value="GEST" ${S.fg === 'GEST' ? 'selected' : ''}>Gestionadas</option></select>` : ''}
@@ -97,7 +97,7 @@ function vBandeja() {
 const COLS = [['CONFIRMADA', 'var(--ok)'], ['SIN CONTACTO', 'var(--warn)'], ['PENDIENTE', '#7d8aa8'], ['OTROS', '#9b6bd1'], ['RETIRADA', 'var(--red)']];
 const bucket = o => o.retirada ? 'RETIRADA' : /^CONFIRMADA/.test(o.estado_coord) ? 'CONFIRMADA' : ['SIN CONTACTO', 'PENDIENTE'].includes(o.estado_coord) ? o.estado_coord : 'OTROS';
 function vSupervision() {
-  const L = S.ord.filter(o => !S.z || o.zona === S.z);
+  const L = S.ord.filter(o => (!S.z || o.zona === S.z) && /instal/i.test(o.tipo_actividad || ''));   // el despacho gestiona instalaciones
   const ds = S.desp.filter(d => (!S.z || d.zona === S.z) && (d.activo || L.some(o => o.despacho === d.nombre)));
   const max = Math.max(1, ...ds.map(d => L.filter(o => o.despacho === d.nombre).length));
   const sin = L.filter(o => !o.despacho && !o.retirada).length;
@@ -208,7 +208,7 @@ async function leerHorarios(file) {
   $('dlg').showModal();
 }
 
-// ---------- Administración ----------
+// ---------- Maestros de Configuración ----------
 const MAESTROS = {
   usuarios: { t: 'Usuarios y roles', pk: 'email', cols: [['email', 'Correo'], ['nombre', 'Nombre'], ['rol', 'Rol', ['DESPACHADOR', 'SUPERVISOR', 'ADMIN']], ['despacho', 'Despacho (si es despachador)', () => ['', ...S.despAdm.map(d => d.nombre)]], ['zona', 'Zona (supervisor)', ['', 'RM', 'NORTE']], ['activo', 'Activo', ['1', '0']]] },
   grupos: { t: 'Grupos de reparto', pk: 'nombre', cols: [['nombre', 'Grupo'], ['zona', 'Zona', ['RM', 'NORTE']], ['por_defecto', 'Por defecto de la zona', ['0', '1']], ['descripcion', 'Descripción'], ['activo', 'Activo', ['1', '0']]] },
@@ -226,24 +226,57 @@ const campo = (c, v, id) => {
   const sino = ops.length === 2 && ops.includes('0') && ops.includes('1');   // campos Sí/No: se guardan como 1/0
   return `<select id="${id}">${ops.map(o => `<option value="${esc(o)}" ${String(v ?? '') === o ? 'selected' : ''}>${sino ? (o === '1' ? 'Sí' : 'No') : esc(o)}</option>`).join('')}</select>`;
 };
-async function vAdmin() {
-  const m = S.maestro || 'usuarios', def = MAESTROS[m];
+// ---------- Configuración (supervisores y administradores) ----------
+const CONFIG = [
+  ['Reparto de la carga', [['horarios', 'Horarios', 2], ['despachos', 'Despachos', 2], ['grupos', 'Grupos de reparto', 2], ['reglas', 'Reglas de zona', 2], ['turnos', 'Horas de cada turno', 2]]],
+  ['Gestión de órdenes', [['estados', 'Estados coordinación', 2], ['ajustes', 'Ajustes', 3]]],
+  ['Rutas y técnicos', [['tecnicos', 'Técnicos', 2], ['traslados', 'Traslados', 2]]],
+  ['Datos y acceso', [['cargas', 'Cargas WFM', 2], ['usuarios', 'Usuarios y roles', 3], ['auditoria', 'Auditoría', 3]]],
+];
+const cfgOk = k => CONFIG.some(([, L]) => L.some(x => x[0] === k && nivel() >= x[2]));
+async function vConfig() {
+  const k = cfgOk(S.cfg) ? S.cfg : 'horarios'; S.cfg = k;
+  const nav = `<div class="row"><h2>Configuración</h2></div><nav class="cfgnav" aria-label="Configuración">${CONFIG.map(([g, L]) => { const v = L.filter(x => nivel() >= x[2]); return v.length ? `<div><small>${g}</small>${v.map(x => `<a href="#config/${x[0]}" class="${x[0] === k ? 'on' : ''}">${x[1]}</a>`).join('')}</div>` : ''; }).join('')}</nav>`;
+  let cuerpo;
+  if (k === 'horarios') cuerpo = await vHorarios();
+  else if (k === 'traslados') cuerpo = await vTraslados();
+  else if (k === 'cargas') cuerpo = await vCargas();
+  else if (k === 'ajustes') cuerpo = await vAjustes();
+  else if (k === 'auditoria') { const a = await api('/auditoria'); cuerpo = `<div class="panel scroll"><h2 class="ph">Auditoría (últimos 200 cambios)</h2><table><thead><tr><th>Fecha y hora</th><th>Usuario</th><th>Acción</th><th>Orden</th><th>Detalle</th></tr></thead><tbody>${a.map(x => `<tr><td style="white-space:nowrap">${esc(hCL(x.ts))}</td><td>${esc(x.usuario)}</td><td>${esc(x.accion)}</td><td>${esc(x.id_ofsc || '')}</td><td class="note" style="max-width:40em;word-break:break-word">${esc(x.detalle)}</td></tr>`).join('')}</tbody></table></div>`; }
+  else { S.maestro = k; cuerpo = await vMaestro(k); }
+  return nav + cuerpo;
+}
+async function vAjustes() {
+  const est = await api('/estado').catch(() => ({}));
+  return `<div class="panel"><h2 class="ph">Ajustes</h2><label style="display:flex;gap:10px;align-items:center"><select id="ajresp" aria-label="Respaldo obligatorio"><option value="0">No</option><option value="1" ${S.me.respaldo_obligatorio ? 'selected' : ''}>Sí</option></select>
+  <span><b>Respaldo obligatorio al confirmar</b>: pide el respaldo que indica cada estado en Estados coordinación (hoy imagen en CONFIRMADA WHATSAPP y audio en CONFIRMADA DIAL). Con "No" se confirma sin adjuntar nada.</span></label></div>
+  <div class="panel"><h2 class="ph">Estado de las conexiones</h2><table><tbody>
+  <tr><td>Robot WFM (usuario y clave)</td><td>${est.robot ? '<span class="tag CONFIRMADA">Configurado</span>' : '<span class="tag RET">Falta configurar</span>'}</td></tr>
+  <tr><td>Correo de invitaciones (Microsoft 365)</td><td>${est.correo ? '<span class="tag CONFIRMADA">Configurado</span>' : '<span class="tag RET">Falta configurar</span>'}</td></tr></tbody></table></div>`;
+}
+async function vMaestro(m) {
+  const def = MAESTROS[m];
   const [rows, est, grupos] = await Promise.all([api('/m/' + m), api('/estado').catch(() => ({})), api('/m/grupos')]);
   S.grupos = grupos;
   if (m === 'usuarios' || m === 'despachos') S.despAdm = await api('/m/despachos');
   const sinDef = ['RM', 'NORTE'].filter(z => !grupos.some(g => g.zona === z && +g.por_defecto && +g.activo));
-  return `<div class="row"><h2>Administración</h2>${Object.entries(MAESTROS).map(([k, v]) => `<button class="btn ${k === m ? '' : 'alt'}" data-mae="${k}">${v.t.split(' (')[0]}</button>`).join('')}<button class="btn alt" id="aud">Auditoría</button></div>
-  <div class="panel"><h2 class="ph">Ajustes</h2><label style="display:flex;gap:10px;align-items:center"><select id="ajresp" aria-label="Respaldo obligatorio"><option value="0">No</option><option value="1" ${S.me.respaldo_obligatorio ? 'selected' : ''}>Sí</option></select>
-  <span><b>Respaldo obligatorio al confirmar</b>: imagen de la conversación en CONFIRMADA WHATSAPP y audio en CONFIRMADA DIAL. Con "No" se confirma sin adjuntar nada.</span></label></div>
-  ${m === 'usuarios' && !est.correo ? '<div class="err">El envío de invitaciones por correo aún no está configurado. Mientras tanto, envía el enlace de la plataforma a cada persona.</div>' : ''}
-  ${sinDef.length ? `<div class="err">La zona ${sinDef.join(' y ')} no tiene grupo por defecto: las comunas sin regla de esa zona no se repartirán. Marca uno en Grupos.</div>` : ''}
-  ${!est.robot ? '<div class="err">El robot WFM aún no tiene usuario y clave: la descarga automática no correrá hasta configurarlos.</div>' : ''}
-  <div class="panel scroll"><h2 style="margin:0 0 8px;font-size:24px">${def.t}</h2><table class="stack"><thead><tr>${def.cols.map(c => `<th>${c[1]}</th>`).join('')}<th></th></tr></thead><tbody>
-  ${rows.map((r, i) => `<tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, r[c[0]], `m${i}_${j}`)}</td>`).join('')}<td style="white-space:nowrap"><button class="btn" data-save="${i}">Guardar</button> ${m === 'usuarios' ? `<button class="btn alt" data-inv="${esc(r.email)}">Invitar</button> ` : ''}${m === 'estados' && r.nombre !== 'PENDIENTE' ? `<button class="btn alt" data-eren="${esc(r.nombre)}">Renombrar</button> ` : ''}${m === 'despachos' ? `<button class="btn alt" data-unif="${esc(r.nombre)}">Unificar en…</button> ${+r.activo ? `<button class="btn alt" data-lib="${esc(r.nombre)}">Sacar del reparto</button> ` : ''}` : ''}<button class="btn alt" data-del="${esc(r[def.pk])}">Borrar</button></td></tr>`).join('')}
+  const admin = nivel() >= 3;
+  return `${m === 'usuarios' && !est.correo ? '<div class="err">El envío de invitaciones por correo aún no está configurado. Mientras tanto, envía el enlace de la plataforma a cada persona.</div>' : ''}
+  ${['grupos', 'reglas', 'despachos'].includes(m) && sinDef.length ? `<div class="err">La zona ${sinDef.join(' y ')} no tiene grupo por defecto: las comunas sin regla de esa zona no se repartirán. Marca uno en Grupos de reparto.</div>` : ''}
+  <div class="panel scroll"><h2 style="margin:0 0 8px;font-size:24px">${def.t}</h2>${AYUDA[m] ? `<p class="note" style="margin-top:0">${AYUDA[m]}</p>` : ''}<table class="stack"><thead><tr>${def.cols.map(c => `<th>${c[1]}</th>`).join('')}<th></th></tr></thead><tbody>
+  ${rows.map((r, i) => `<tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, r[c[0]], `m${i}_${j}`)}</td>`).join('')}<td style="white-space:nowrap"><button class="btn" data-save="${i}">Guardar</button> ${m === 'usuarios' ? `<button class="btn alt" data-inv="${esc(r.email)}">Invitar</button> ` : ''}${m === 'estados' && r.nombre !== 'PENDIENTE' ? `<button class="btn alt" data-eren="${esc(r.nombre)}">Renombrar</button> ` : ''}${m === 'despachos' ? `${admin ? `<button class="btn alt" data-unif="${esc(r.nombre)}">Unificar en…</button> ` : ''}${+r.activo ? `<button class="btn alt" data-lib="${esc(r.nombre)}">Sacar del reparto</button> ` : ''}` : ''}<button class="btn alt" data-del="${esc(r[def.pk])}">Borrar</button></td></tr>`).join('')}
   <tr>${def.cols.map((c, j) => `<td class="edit">${campo(c, '', `mN_${j}`)}</td>`).join('')}<td><button class="btn" data-save="N">Agregar</button></td></tr>
-  </tbody></table></div>
-  <p class="note">Grupos actuales: ${grupos.map(g => `${esc(g.nombre)} (${g.zona}${+g.por_defecto ? ', por defecto' : ''}${+g.activo ? '' : ', inactivo'})`).join(' · ')}. Cada orden va al grupo de la regla de su comuna; si su comuna no tiene regla, al grupo por defecto de su zona. Para crear un grupo nuevo: agrégalo en Grupos, asígnale despachos y crea las reglas de comuna que lo alimentan. Solo entra a la plataforma quien está activo en Usuarios.</p>`;
+  </tbody></table></div>`;
 }
+const AYUDA = {
+  despachos: 'Personas que reciben órdenes. Su zona la define el grupo. La columna Supervisor es solo informativa.',
+  grupos: 'Cada orden va al grupo de la regla de su comuna; si su comuna no tiene regla, al grupo marcado como por defecto de su zona.',
+  reglas: 'Comuna → grupo de reparto. "Comuna aislada" muestra el triángulo ⚠ en la Bandeja.',
+  turnos: 'Horario de cada turno. El reparto mira el turno de cada despachador en Horarios.',
+  estados: 'Estados que se pueden elegir en Estado coordinación. Un estado en uso no se borra: desactívalo o renómbralo. PENDIENTE es fijo.',
+  tecnicos: 'Domicilio de cada técnico para proponer rutas. Al guardar una dirección se ubica en el mapa.',
+  usuarios: 'Quién entra a la plataforma y con qué rol. Solo entra quien está activo.',
+};
 
 
 // ---------- Historial de Estado coordinación ----------
@@ -348,7 +381,7 @@ async function vRutas() {
   const d = S.rdata && S.rdata.ciudad === S.rciudad && S.rdata.fecha === $('fecha').value ? S.rdata : null;
   const cab = `<div class="row"><h2>Rutas propuestas por técnico</h2>${selCiudad('rciudad', S.rciudad)}
   <button class="btn" id="rprop">${d ? 'Recalcular' : 'Proponer rutas'}</button>${d ? '<button class="btn alt" id="rxls">Exportar a Excel</button>' : ''}</div>`;
-  if (!d) return cab + `<p class="note">Elige la ciudad y presiona Proponer rutas. Se usan las órdenes de la fecha de agenda con ubicación en WFM (sin las rechazadas, canceladas, duplicadas, reagendadas ni con dirección errada) y los técnicos con domicilio cargado en Administración › Técnicos. Cada técnico sale de su casa a las 08:00 y recibe al menos 4 actividades; los de solo reparaciones reciben solo reparaciones.</p>`;
+  if (!d) return cab + `<p class="note">Elige la ciudad y presiona Proponer rutas. Se usan las órdenes de la fecha de agenda con ubicación en WFM (sin las rechazadas, canceladas, duplicadas, reagendadas ni con dirección errada) y los técnicos con domicilio cargado en Configuración › Técnicos. Cada técnico sale de su casa a las 08:00 y recibe al menos 4 actividades; los de solo reparaciones reciben solo reparaciones.</p>`;
   const ini = 7 * 60, finD = Math.max(21 * 60, ...d.rutas.map(r => r.fin + 30)), w = finD - ini;
   const x = m => `${(m - ini) / w * 100}%`, ancho = (a, b) => `${Math.max((b - a) / w * 100, .4)}%`;
   const ords = Object.fromEntries(d.ordenes.map(o => [o.id_ofsc, o]));
@@ -358,8 +391,8 @@ async function vRutas() {
   <div class="kpi"><b class="big">${d.rutas.reduce((t, r) => t + r.paradas.length, 0)}</b><span>Actividades asignadas</span></div>
   <div class="kpi ${d.sin_asignar.length ? 'hl' : ''}"><b class="big">${d.sin_asignar.length}</b><span>Sin asignar</span></div>
   <div class="kpi"><b class="big">${Math.round(d.rutas.reduce((t, r) => t + r.km, 0))}</b><span>km totales</span></div></div>
-  ${d.tecnicos_sin_domicilio.length ? `<div class="err">Técnicos sin domicilio ubicado (no entran en la propuesta): ${d.tecnicos_sin_domicilio.map(esc).join(', ')}. Corrige su dirección en Administración › Técnicos.</div>` : ''}
-  ${!d.tecnicos.length ? '<div class="err">No hay técnicos con domicilio en esta ciudad. Cárgalos en Administración › Técnicos.</div>' : ''}
+  ${d.tecnicos_sin_domicilio.length ? `<div class="err">Técnicos sin domicilio ubicado (no entran en la propuesta): ${d.tecnicos_sin_domicilio.map(esc).join(', ')}. Corrige su dirección en Configuración › Técnicos.</div>` : ''}
+  ${!d.tecnicos.length ? '<div class="err">No hay técnicos con domicilio en esta ciudad. Cárgalos en Configuración › Técnicos.</div>' : ''}
   ${d.sin_ubicacion.length ? `<p class="note">${d.sin_ubicacion.length} órdenes sin coordenadas en WFM quedaron fuera: ${d.sin_ubicacion.map(esc).join(', ')}</p>` : ''}
   <div class="panel scroll gantt"><div class="gh"><div class="gl">Técnico</div><div class="gt">${horas.map(h => `<span style="left:${x(h * 60)}">${h}</span>`).join('')}</div></div>
   ${d.rutas.map((r, i) => `<div class="gr"><div class="gl"><i style="background:${PALETA[i % PALETA.length]}"></i>${esc(r.tecnico)} <small>(${r.paradas.length}${r.solo_reparaciones ? ' · rep.' : ''} · ${r.km} km)</small></div><div class="gt">${horas.map(h => `<b style="left:${x(h * 60)}"></b>`).join('')}
@@ -626,12 +659,16 @@ async function render() {
   $('tabs').innerHTML = VISTAS.filter(x => nivel() >= x[2]).map(x => `<a href="#${x[0]}" class="${x[0] === v ? 'on' : ''}">${x[1]}</a>`).join('') + (nivel() >= 2 ? '<a href="/monitor" title="Monitor para celular y escritorio">Monitor</a>' : '');
   try {
     if (v === 'bandeja' || v === 'supervision') await cargarOrdenes();
-    $('app').innerHTML = v === 'bandeja' ? vBandeja() : v === 'supervision' ? vSupervision() : v === 'dashboard' ? await vDashboard() : v === 'cargas' ? await vCargas() : v === 'horarios' ? await vHorarios() : v === 'historial' ? await vHistorial() : v === 'mapa' ? await vMapa() : v === 'rutas' ? await vRutas() : v === 'traslados' ? await vTraslados() : v === 'futura' ? await vFutura() : await vAdmin();
+    $('app').innerHTML = v === 'bandeja' ? vBandeja() : v === 'supervision' ? vSupervision() : v === 'dashboard' ? await vDashboard() : v === 'cargas' ? await vCargas() : v === 'horarios' ? await vHorarios() : v === 'historial' ? await vHistorial() : v === 'mapa' ? await vMapa() : v === 'rutas' ? await vRutas() : v === 'traslados' ? await vTraslados() : v === 'futura' ? await vFutura() : await vConfig();
     botonesExcel();
   } catch (e) { $('app').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 function ruta() {
-  const h = location.hash.slice(1);
+  let h = location.hash.slice(1);
+  // Secciones que ahora viven en Configuración (se mantienen los enlaces antiguos)
+  const viejo = { horarios: 'horarios', traslados: 'traslados', cargas: 'cargas', admin: 'usuarios' };
+  if (viejo[h]) { S.cfg = viejo[h]; h = 'config'; }
+  if (h.startsWith('config/')) { S.cfg = h.slice(7); h = 'config'; }
   S.vista = VISTAS.some(x => x[0] === h && nivel() >= x[2]) ? h : 'bandeja';
   render();
 }
@@ -739,7 +776,6 @@ document.addEventListener('click', async e => {
     if (t.dataset.sem) { e.preventDefault(); const d = new Date((S.semana || S.me.hoy) + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + +t.dataset.sem); S.semana = d.toISOString().substring(0, 10); return render(); }
     if (t.dataset.rq) { const [a, b] = t.dataset.rq.split(',').map(Number); S.dd = sumF(a); S.dh = sumF(b); return render(); }
     if (t.id === 'cierre') { t.disabled = true; toast('Bajando el cierre desde WFM…'); let n = 0; for (let f = S.dd; f <= S.dh && f <= S.me.hoy; f = (d => (d.setUTCDate(d.getUTCDate() + 1), d.toISOString().substring(0, 10)))(new Date(f + 'T12:00:00Z'))) n += (await api('/robot/cierre', { method: 'POST', body: { fecha: f } })).cierres; toast(`${n} cierres registrados`); return render(); }
-    if (t.dataset.mae) { S.maestro = t.dataset.mae; return render(); }
     if (t.dataset.save) {
       const m = S.maestro || 'usuarios', def = MAESTROS[m], i = t.dataset.save;
       const row = Object.fromEntries(def.cols.filter(c => !c[3]).map(c => [c[0], $(`m${i}_${def.cols.indexOf(c)}`).value.trim()]));

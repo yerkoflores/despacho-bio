@@ -12,7 +12,7 @@ import { correoListo, enviarCorreo, htmlInvitacion } from './mail';
 type Ctx = { Bindings: Env; Variables: { u: Usuario } };
 const app = new Hono<Ctx>();
 
-// Estados de coordinación: se administran en Administración › Estados (tabla estados_coord)
+// Estados de coordinación: se administran en Configuración › Estados (tabla estados_coord)
 interface EstadoCoord { nombre: string; orden: number; agendada: number; respaldo: string | null; ocultar_despachador: number; fuera_ruta: number; activo: number }
 async function estadosDB(env: Env) {
   const L = (await env.DB.prepare('SELECT * FROM estados_coord ORDER BY orden, nombre').all<EstadoCoord>()).results;
@@ -207,18 +207,22 @@ const tablas = {
   tecnicos: { pk: 'nombre', cols: ['nombre', 'recurso_id', 'ciudad', 'direccion', 'comuna', 'lat', 'lng', 'solo_reparaciones', 'activo'] },
 } as Record<string, { tabla?: string; pk: string; cols: string[] }>;
 
-app.get('/api/m/:t', async c => {
+// Configuración: supervisores y administradores; Usuarios y roles solo administradores
+const soloAdmin = (c: any) => c.req.param('t') === 'usuarios' && c.get('u').rol !== 'ADMIN';
+app.get('/api/m/:t', requiere('SUPERVISOR'), async c => {
   const t = tablas[c.req.param('t')]; if (!t) return c.notFound();
+  if (soloAdmin(c)) return c.json({ error: 'Solo un administrador puede ver los usuarios' }, 403);
   return c.json((await c.env.DB.prepare(`SELECT * FROM ${t.tabla ?? c.req.param('t')} ORDER BY ${c.req.param('t') === 'estados' ? 'orden, nombre' : '1'}`).all()).results);
 });
-app.put('/api/m/:t', requiere('ADMIN'), async c => {
+app.put('/api/m/:t', requiere('SUPERVISOR'), async c => {
   const t = tablas[c.req.param('t')]; if (!t) return c.notFound();
+  if (soloAdmin(c)) return c.json({ error: 'Solo un administrador puede cambiar usuarios y roles' }, 403);
   const row = await c.req.json<Record<string, unknown>>();
   if (!row[t.pk]) return c.json({ error: `Falta ${t.pk}` }, 400);
   const tabla = t.tabla ?? c.req.param('t');
   if (tabla === 'despachos' || tabla === 'reglas_zona') {
     const g = await c.env.DB.prepare('SELECT zona FROM grupos WHERE nombre=?').bind(row.grupo ?? '').first<{ zona: string }>();
-    if (!g) return c.json({ error: `El grupo "${row.grupo ?? ''}" no existe. Créalo primero en Administración › Grupos.` }, 400);
+    if (!g) return c.json({ error: `El grupo "${row.grupo ?? ''}" no existe. Créalo primero en Configuración › Grupos.` }, 400);
     if (tabla === 'despachos') row.zona = g.zona;   // la zona del despacho la define su grupo
   }
   if (tabla === 'grupos') {
@@ -260,7 +264,7 @@ app.put('/api/m/:t', requiere('ADMIN'), async c => {
   return c.json({ ok: true, invitacion });
 });
 // Renombrar un estado de coordinación: cambia también las órdenes y el historial que lo usan
-app.post('/api/estados/renombrar', requiere('ADMIN'), async c => {
+app.post('/api/estados/renombrar', requiere('SUPERVISOR'), async c => {
   const { de, a } = await c.req.json<{ de: string; a: string }>();
   const nuevo = String(a || '').trim().toUpperCase().replace(/\s+/g, ' ');
   if (!de || !nuevo) return c.json({ error: 'Indica el nombre nuevo' }, 400);
@@ -275,8 +279,9 @@ app.post('/api/estados/renombrar', requiere('ADMIN'), async c => {
   await audit(c.env, c.get('u'), 'RENOMBRAR_ESTADO', null, { de, a: nuevo, ordenes: r[1].meta.changes });
   return c.json({ ok: true, ordenes: r[1].meta.changes });
 });
-app.delete('/api/m/:t/:pk', requiere('ADMIN'), async c => {
+app.delete('/api/m/:t/:pk', requiere('SUPERVISOR'), async c => {
   const t = tablas[c.req.param('t')]; if (!t) return c.notFound();
+  if (soloAdmin(c)) return c.json({ error: 'Solo un administrador puede borrar usuarios' }, 403);
   if (c.req.param('t') === 'grupos') {
     const uso = await c.env.DB.prepare('SELECT (SELECT COUNT(*) FROM despachos WHERE grupo=?1) AS d, (SELECT COUNT(*) FROM reglas_zona WHERE grupo=?1) AS r')
       .bind(c.req.param('pk')).first<{ d: number; r: number }>();
@@ -312,7 +317,7 @@ app.post('/api/despachos/fusionar', requiere('ADMIN'), async c => {
 });
 
 // Saca a un despacho del reparto: queda inactivo y sus órdenes por gestionar se reparten entre los de su grupo según turno.
-app.post('/api/despachos/liberar', requiere('ADMIN'), async c => {
+app.post('/api/despachos/liberar', requiere('SUPERVISOR'), async c => {
   const { nombre } = await c.req.json<{ nombre: string }>();
   const hoy = ahoraChile().fecha, db = c.env.DB;
   const fechas = (await db.prepare('SELECT DISTINCT fecha_agenda f FROM ordenes WHERE despacho=? AND gestionada=0 AND retirada=0 AND fecha_agenda>=?').bind(nombre, hoy).all<{ f: string }>()).results.map(x => x.f);
@@ -369,7 +374,7 @@ async function ubicarTecnico(direccion: string, comuna: string, ciudad: string) 
 }
 
 // Vuelve a ubicar los técnicos con dirección y ciudad que aún no tienen coordenadas
-app.post('/api/tecnicos/ubicar', requiere('ADMIN'), async c => {
+app.post('/api/tecnicos/ubicar', requiere('SUPERVISOR'), async c => {
   // 1) Ciudad de los técnicos que no la tienen: la más frecuente en sus órdenes WFM (por ID de recurso o nombre)
   const sinCiudad = (await c.env.DB.prepare('SELECT nombre,recurso_id FROM tecnicos WHERE ciudad IS NULL').all<{ nombre: string; recurso_id: string | null }>()).results;
   if (sinCiudad.length) {
@@ -420,7 +425,7 @@ app.put('/api/traslados', requiere('SUPERVISOR'), async c => {
   const b = await c.req.json<Record<string, any>>();
   const tecnico = norm(String(b.tecnico || '')), ciudad = String(b.ciudad || ''), direccion = String(b.direccion || '').trim();
   if (!tecnico || !ciudad || !direccion || !b.desde) return c.json({ error: 'Faltan técnico, ciudad, dirección o fecha de inicio' }, 400);
-  if (!await c.env.DB.prepare('SELECT 1 FROM tecnicos WHERE nombre=?').bind(tecnico).first()) return c.json({ error: 'El técnico no existe en Administración › Técnicos' }, 400);
+  if (!await c.env.DB.prepare('SELECT 1 FROM tecnicos WHERE nombre=?').bind(tecnico).first()) return c.json({ error: 'El técnico no existe en Configuración › Técnicos' }, 400);
   if (b.hasta && b.hasta < b.desde) return c.json({ error: 'La fecha de término es anterior a la de inicio' }, 400);
   let lat = b.lat === '' || b.lat == null ? null : Number(b.lat), lng = b.lng === '' || b.lng == null ? null : Number(b.lng);
   const antes = b.id ? await c.env.DB.prepare('SELECT direccion,comuna,ciudad FROM traslados WHERE id=?').bind(b.id).first<Record<string, string>>() : null;
@@ -618,7 +623,7 @@ app.post('/api/usuarios/:email/invitar', requiere('ADMIN'), async c => {
   try { await invitar(c.env, c.req.param('email'), c.get('u')); return c.json({ ok: true }); }
   catch (e) { return c.json({ error: (e as Error).message }, 400); }
 });
-app.get('/api/estado', requiere('ADMIN'), c => c.json({ correo: correoListo(c.env), robot: !!(c.env.WFM_USUARIO && c.env.WFM_CLAVE) }));
+app.get('/api/estado', requiere('SUPERVISOR'), c => c.json({ correo: correoListo(c.env), robot: !!(c.env.WFM_USUARIO && c.env.WFM_CLAVE) }));
 
 // ---------- Dashboard ----------
 async function resumen(env: Env, desde: string, hasta: string, zona: string) {
@@ -629,10 +634,14 @@ async function resumen(env: Env, desde: string, hasta: string, zona: string) {
   const est = (o: { retirada: number; estado_coord: string }) => (o.retirada ? 'RETIRADA DE BANDEJA' : o.estado_coord);
   const porEstado: Record<string, number> = {}, porTipo: Record<string, number> = {}, porFecha: Record<string, Record<string, number>> = {};
   const desp: Record<string, { total: number; agendadas: number; no_agendadas: number; finalizadas: number; fin_agendadas: number; no_realizadas: number; sin_cierre: number; estados: Record<string, number> }> = {};
+  // El despacho gestiona solo instalaciones: estados, despachos y efectividad se cuentan sobre instalaciones (igual que la Bandeja)
+  let total = 0;
   for (const o of r.results) {
+    porTipo[o.tipo_actividad || 'Sin tipo'] = (porTipo[o.tipo_actividad || 'Sin tipo'] ?? 0) + 1;
+    if (!esInstalacion(o.tipo_actividad)) continue;
+    total++;
     const e = est(o);
     porEstado[e] = (porEstado[e] ?? 0) + 1;
-    porTipo[o.tipo_actividad || 'Sin tipo'] = (porTipo[o.tipo_actividad || 'Sin tipo'] ?? 0) + 1;
     (porFecha[o.fecha_agenda] ??= {})[e] = (porFecha[o.fecha_agenda][e] ?? 0) + 1;
     const d = (desp[o.despacho || 'Sin despacho'] ??= { total: 0, agendadas: 0, no_agendadas: 0, finalizadas: 0, fin_agendadas: 0, no_realizadas: 0, sin_cierre: 0, estados: {} });
     d.total++; d.estados[e] = (d.estados[e] ?? 0) + 1;
@@ -642,7 +651,7 @@ async function resumen(env: Env, desde: string, hasta: string, zona: string) {
     else if (esCerrada(o.estado_final)) d.no_realizadas++;
     else d.sin_cierre++;
   }
-  return { desde, hasta, zona, total: r.results.length, porEstado, porTipo, porFecha, despachos: desp };
+  return { desde, hasta, zona, total, porEstado, porTipo, porFecha, despachos: desp };
 }
 app.get('/api/dashboard', requiere('SUPERVISOR'), async c => {
   const u = c.get('u');
@@ -666,7 +675,13 @@ app.get('/api/monitor', requiere('SUPERVISOR'), async c => {
   const horas = [8, 10, 12, 14, 16, 18];
   const h = Math.floor(hoy.minutos / 60);
   const prox = horas.find(x => x > h || (x === h && hoy.minutos % 60 < 30));
+  // Mismas tarjetas que la Bandeja: Instalaciones = Por gestionar + Ya gestionadas + Sin contacto + Adelantadas
+  const pe = man.porEstado, pg = pe['PENDIENTE'] || 0, sc = pe['SIN CONTACTO'] || 0, ad = pe['ADELANTA'] || 0;
+  const tarjetas = { instalaciones: man.total, por_gestionar: pg, ya_gestionadas: man.total - pg - sc - ad, sin_contacto: sc, adelantadas: ad, sin_despacho: man.despachos['Sin despacho']?.total || 0 };
+  const mismoDia = await c.env.DB.prepare(`SELECT COUNT(*) n FROM ordenes WHERE fecha_agenda=? AND tipo_carga='MISMO DIA' AND estado_coord='PENDIENTE' AND en_wfm=1 AND retirada=0 AND ${SQL_INSTALACION} ${zona ? 'AND zona=?' : ''}`)
+    .bind(...(zona ? [hoy.fecha, zona] : [hoy.fecha])).first<{ n: number }>();
   return c.json({
+    tarjetas, mismoDia: mismoDia?.n || 0,
     ahora: hoy, zona, zonaFija: u.zona || '', robot: !!(c.env.WFM_USUARIO && c.env.WFM_CLAVE), ultima: rob, error: err,
     proxima: prox !== undefined ? `hoy ${String(prox).padStart(2, '0')}:00` : 'mañana 08:00',
     manana: { fecha: manana(), ...tot(man), porEstado: man.porEstado },

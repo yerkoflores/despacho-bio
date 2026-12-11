@@ -75,16 +75,18 @@ async function cargar() {
   const ok = d.robot && u && !errReciente && !atrasada;
   const c = ok ? 'var(--ok)' : errReciente || !d.robot ? 'var(--red)' : 'var(--warn)';
   const msg = !d.robot ? 'Robot sin usuario WFM configurado' : errReciente ? 'Falló la última descarga desde WFM' : atrasada ? 'Descarga atrasada' : !u ? 'Aún no hay descargas automáticas' : 'Descarga desde WFM al día';
-  const M = d.manana, A = d.ayer;
+  const M = d.manana, A = d.ayer, T = d.tarjetas || {};
   const finSinAg = (A.finalizadas || 0) - (A.fin_agendadas || 0), agNoFin = (A.agendadas || 0) - (A.fin_agendadas || 0);
   const rk = (d.despachosAyer || []).filter(x => x.agendadas).map(x => ({ ...x, ef: pct(x.fin_agendadas, x.agendadas) })).sort((a, b) => b.ef - a.ef);
   $('m').innerHTML = `
   <div class="card st" style="--c:${c}"><div class="ic">${ok ? '✓' : '!'}</div><div><b>${msg}</b>
   <span>${u ? `Última: ${esc(hCL(u.fecha_hora))} · ${u.nuevas} nuevas, ${u.actualizadas} actualizadas` : ''}${errReciente ? `<br><span class="err">Error ${esc(hCL(e.fecha_hora))}: ${esc((e.detalle || '').split('\n')[0].slice(0, 140))}</span>` : ''}<br>Próxima: ${esc(d.proxima)}</span></div></div>
   <div class="zs" role="group" aria-label="Zona">${!d.zonaFija ? ['', 'RM', 'NORTE'].map(z => `<button data-z="${z}" aria-pressed="${z === zona}">${z || 'Todas'}</button>`).join('') : `<button aria-pressed="true">${esc(d.zonaFija)}</button>`}</div>
-  <div class="card"><h2>Agenda de mañana <small>${esc(ff(M.fecha))}</small></h2><div class="g">
-  ${k(M.total || 0, 'Órdenes', '', 'big')}${k(M.agendadas || 0, `Agendadas · ${pct(M.agendadas, M.total)}%`, 'var(--ok)', 'big')}${k(M.no_agendadas || 0, 'No agendadas', 'var(--warn)', 'big')}
-  ${k(M.porEstado['SIN CONTACTO'] || 0, 'Sin contacto', 'var(--warn)')}${k(M.porEstado['PENDIENTE'] || 0, 'Por llamar')}${k(M.porEstado['REAGENDA'] || 0, 'Reagenda')}${k(M.porEstado['RETIRADA DE BANDEJA'] || 0, 'Retiradas de bandeja', 'var(--red)')}</div></div>
+  <div class="card"><h2>Instalaciones de mañana <small>${esc(ff(M.fecha))}</small></h2><div class="g">
+  ${k(T.instalaciones, 'Instalaciones', '', 'big')}${k(T.por_gestionar, 'Por gestionar', 'var(--red)', 'big')}${k(T.ya_gestionadas, 'Ya gestionadas', 'var(--ok)', 'big')}
+  ${k(T.sin_contacto, 'Sin contacto', 'var(--warn)')}${k(T.adelantadas, 'Adelantadas', '#2aa198')}${k(M.agendadas || 0, `Agendadas · ${pct(M.agendadas, M.total)}%`, 'var(--ok)')}${k(T.sin_despacho, 'Sin despacho')}</div>
+  <p class="foot" style="text-align:left;margin:8px 0 0">Instalaciones = Por gestionar + Ya gestionadas + Sin contacto + Adelantadas (igual que la Bandeja).</p></div>
+  ${d.mismoDia ? `<div class="card st" style="--c:var(--red)"><div class="ic">!</div><div><b>${d.mismoDia} ${d.mismoDia === 1 ? 'orden nueva cayó' : 'órdenes nuevas cayeron'} para HOY sin gestionar</b><span>La agenda sigue abierta: deben gestionarse hoy.</span></div></div>` : ''}
   <div class="card"><h2>Cierre de ayer <small>${esc(ff(A.fecha))}</small></h2><div class="g">
   ${k(A.agendadas ? pct(A.fin_agendadas, A.agendadas) + '%' : '—', 'Efectividad (finalizadas de las agendadas)', 'var(--ok)', 'big')}${k(A.fin_agendadas || 0, 'Agendadas y finalizadas', 'var(--ok)', 'big')}${k(finSinAg, 'No agendadas pero finalizadas', '#3b82c4', 'big')}
   ${k(agNoFin, 'Agendadas no finalizadas', 'var(--warn)')}${k(A.no_realizadas || 0, 'No realizadas / canceladas', 'var(--red)')}${k(A.finalizadas || 0, 'Total finalizadas')}${k(A.sin_cierre || 0, 'Sin cierre en WFM')}</div></div>
