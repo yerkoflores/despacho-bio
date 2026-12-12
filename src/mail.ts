@@ -30,9 +30,9 @@ export async function enviarCorreo(env: Env, para: string[], asunto: string, htm
 
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const ROL: Record<string, string> = {
-  DESPACHADOR: 'Despachador: verás tu bandeja con las órdenes de mañana, registrarás el resultado de cada llamada y podrás retirar órdenes de bandeja.',
+  DESPACHADOR: 'Despachador: verás tu bandeja con las instalaciones de mañana y registrarás el resultado de cada contacto con el cliente.',
   SUPERVISOR: 'Supervisor: verás la carga de tu zona, el balance entre despachos y podrás reasignar y repartir órdenes.',
-  ADMIN: 'Administrador: además de todo lo anterior, gestionarás usuarios, despachos, turnos, reglas de zona y la descarga desde WFM.',
+  ADMIN: 'Administrador: además de todo lo anterior, gestionarás usuarios, la configuración y la descarga desde WFM.',
 };
 
 export function htmlInvitacion(nombre: string, rol: string, url: string, invita: string): string {

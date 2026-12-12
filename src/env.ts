@@ -14,5 +14,5 @@ export interface Env {
   MS_TENANT_ID?: string;          // correo vía Microsoft Graph (secretos)
   MS_CLIENT_ID?: string;
   MS_CLIENT_SECRET?: string;
-  MAIL_FROM?: string;             // buzón remitente, p. ej. despacho@biospa.cl
+  MAIL_FROM?: string;             // buzón remitente: plataforma.despacho@biospa.cl (buzón compartido)
 }

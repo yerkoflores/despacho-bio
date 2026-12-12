@@ -8,6 +8,7 @@ import { CIUDADES, ciudadDe, km, proponerRutas, type OrdenRuta, type Tecnico } f
 import { geocodificar, matrizViaje, recorrido } from './geo';
 import { norm } from './logic';
 import { correoListo, enviarCorreo, htmlInvitacion } from './mail';
+import { purgarDatosPersonales } from './retencion';
 
 type Ctx = { Bindings: Env; Variables: { u: Usuario } };
 const app = new Hono<Ctx>();
@@ -21,11 +22,25 @@ async function estadosDB(env: Env) {
 const NIVEL = { DESPACHADOR: 1, SUPERVISOR: 2, ADMIN: 3 } as const;
 
 app.use('/api/*', async (c, next) => {
+  // Protección CSRF: toda acción que cambia datos debe venir desde la propia plataforma
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) {
+    const origen = c.req.header('Origin') || c.req.header('Referer') || '';
+    let ok = false;
+    try { ok = new URL(origen).host === new URL(c.req.url).host; } catch { ok = false; }
+    if (!ok) return c.json({ error: 'Petición rechazada: no viene desde la plataforma.' }, 403);
+  }
   const u = await usuarioDe(c.req.raw, c.env);
   if (!u) return c.json({ error: 'Tu correo no tiene acceso. Pide a un administrador que te agregue.' }, 403);
+  // Un despachador sin despacho vinculado no puede operar (evita que vea órdenes sin asignar de todo el país)
+  if (u.rol === 'DESPACHADOR' && !u.despacho && c.req.path !== '/api/me')
+    return c.json({ error: 'Tu usuario no está vinculado a un despacho. Pide a un administrador que lo vincule en Configuración › Usuarios.' }, 403);
   c.set('u', u);
   await next();
 });
+/** Supervisor con zona fija: solo puede tocar lo de su zona. Admin y supervisor sin zona: todo. */
+const zonaFija = (u: Usuario) => (u.rol === 'SUPERVISOR' && u.zona ? u.zona : null);
+const MAX_DIAS_RANGO = 92;
+const rangoValido = (desde: string, hasta: string) => /^\d{4}-\d{2}-\d{2}$/.test(desde) && /^\d{4}-\d{2}-\d{2}$/.test(hasta) && hasta >= desde && sumarDias(desde, MAX_DIAS_RANGO) >= hasta;
 const requiere = (rol: keyof typeof NIVEL) => async (c: any, next: () => Promise<void>) => {
   if (NIVEL[(c.get('u') as Usuario).rol] < NIVEL[rol]) return c.json({ error: 'No tienes permiso para esta acción.' }, 403);
   await next();
@@ -98,12 +113,10 @@ app.patch('/api/ordenes/:id', async c => {
   }
   if (cambiaEstado && b.estado_coord !== 'ADELANTA') set.push('fecha_adelanto=NULL');
   if (tomaFutura && set.length) { set.push('despacho=?'); args.push(u.despacho); }
-  if (b.retirada !== undefined) {
-    if (b.retirada && o.tipo_carga !== 'DIA SIGUIENTE') return c.json({ error: 'Solo se retiran de bandeja órdenes de día siguiente' }, 400);
-    set.push('retirada=?', 'motivo_retiro=?'); args.push(b.retirada ? 1 : 0, b.retirada ? String(b.motivo_retiro || '') : null);
-  }
   if (b.despacho !== undefined) {
     if (NIVEL[u.rol] < 2) return c.json({ error: 'Solo un supervisor puede reasignar' }, 403);
+    if (b.despacho && !(await c.env.DB.prepare('SELECT 1 FROM despachos WHERE nombre=? AND zona=?').bind(String(b.despacho), o.zona ?? '').first()))
+      return c.json({ error: 'Ese despacho no existe en la zona de la orden' }, 400);
     set.push('despacho=?'); args.push(b.despacho || null);
   }
   if (!set.length) return c.json({ error: 'Nada que actualizar' }, 400);
@@ -120,34 +133,9 @@ app.patch('/api/ordenes/:id', async c => {
   return c.json(await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(id).first());
 });
 
-// Devolver al despachador una orden ya gestionada (solo supervisor/admin, queda registrado)
-app.post('/api/ordenes/:id/devolver', requiere('SUPERVISOR'), async c => {
-  const u = c.get('u'), id = c.req.param('id');
-  const { motivo } = await c.req.json<{ motivo?: string }>().catch(() => ({ motivo: '' }));
-  const o = await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(id).first<Record<string, unknown>>();
-  if (!o) return c.json({ error: 'Orden no encontrada' }, 404);
-  if (u.rol === 'SUPERVISOR' && u.zona && o.zona !== u.zona) return c.json({ error: 'La orden es de otra zona' }, 403);
-  if (!o.gestionada && !o.retirada) return c.json({ error: 'La orden ya está en la bandeja del despachador' }, 400);
-  if (!o.despacho) return c.json({ error: 'La orden no tiene despacho asignado' }, 400);
-  const nota = String(motivo || '').trim().substring(0, 500);
-  await c.env.DB.batch([
-    c.env.DB.prepare(`UPDATE ordenes SET estado_coord='PENDIENTE', gestionada=0, gestion_ts=NULL, gestion_por=NULL, retirada=0, motivo_retiro=NULL, actualizado=datetime('now') WHERE id_ofsc=?`).bind(id),
-    c.env.DB.prepare(`INSERT INTO cambios_estado (id_ofsc,fecha_agenda,zona,despacho,estado_anterior,estado_nuevo,usuario,observaciones,accion)
-      VALUES (?,?,?,?,?,'PENDIENTE',?,?,'DEVUELTA')`).bind(id, o.fecha_agenda ?? null, o.zona ?? null, o.despacho, o.estado_coord, u.email, nota || null),
-  ]);
-  await audit(c.env, u, 'DEVOLVER_ORDEN', id, { despacho: o.despacho, estado: o.estado_coord, motivo: nota });
-  return c.json(await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(id).first());
-});
-
-// Resumen de la gestión del despachador (lo que ya salió de su bandeja)
-app.get('/api/mis-gestiones', async c => {
-  const u = c.get('u'); const fecha = c.req.query('fecha') || manana();
-  const r = await c.env.DB.prepare('SELECT estado_coord, COUNT(*) n FROM ordenes WHERE fecha_agenda=? AND despacho=? AND gestionada=1 AND ' + SQL_INSTALACION + ' GROUP BY estado_coord')
-    .bind(fecha, u.despacho ?? '-').all();
-  return c.json(r.results);
-});
-
 app.get('/api/ordenes/:id/historial', async c => {
+  const o = await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(c.req.param('id')).first<Record<string, unknown>>();
+  if (!o || !(await puedeVerOrden(c.env, c.get('u'), o))) return c.json({ error: 'Orden no encontrada' }, 404);
   const r = await c.env.DB.prepare('SELECT ts,usuario,accion,detalle FROM auditoria WHERE id_ofsc=? ORDER BY id DESC LIMIT 50').bind(c.req.param('id')).all();
   return c.json(r.results);
 });
@@ -156,6 +144,7 @@ app.get('/api/ordenes/:id/historial', async c => {
 app.get('/api/historial', requiere('SUPERVISOR'), async c => {
   const u = c.get('u'), q = c.req.query(), hoy = ahoraChile().fecha;
   const desde = q.desde || hoy, hasta = q.hasta || desde;
+  if (!rangoValido(desde, hasta)) return c.json({ error: `Rango de fechas no válido (máximo ${MAX_DIAS_RANGO} días)` }, 400);
   let sql = `SELECT ce.*, us.nombre AS usuario_nombre, o.cliente, o.comuna, o.tipo_actividad
     FROM cambios_estado ce LEFT JOIN usuarios us ON us.email = ce.usuario LEFT JOIN ordenes o ON o.id_ofsc = ce.id_ofsc
     WHERE ce.ts >= ? AND ce.ts < ?`;
@@ -172,7 +161,7 @@ app.get('/api/historial', requiere('SUPERVISOR'), async c => {
 
 app.post('/api/distribuir', requiere('SUPERVISOR'), async c => {
   const { fecha } = await c.req.json<{ fecha?: string }>().catch(() => ({ fecha: undefined }));
-  const n = await distribuir(c.env, fecha || manana(), c.get('u').email);
+  const n = await distribuir(c.env, fecha || manana(), c.get('u').email, zonaFija(c.get('u')));
   return c.json({ asignadas: n });
 });
 
@@ -190,7 +179,12 @@ app.post('/api/cargas', requiere('SUPERVISOR'), async c => {
   }
   return c.json({ ...(await ingresarCarga(c.env, 'MANUAL', b.archivos.length, leidas, desc, acts, c.get('u').email)), cierres });
 });
-app.get('/api/cargas', async c => c.json((await c.env.DB.prepare('SELECT * FROM cargas ORDER BY id DESC LIMIT 30').all()).results));
+app.get('/api/cargas', async c => {
+  const r = (await c.env.DB.prepare('SELECT * FROM cargas ORDER BY id DESC LIMIT 30').all<Record<string, unknown>>()).results;
+  // El detalle de los errores trae información técnica interna: solo lo ve el administrador
+  if (c.get('u').rol !== 'ADMIN') for (const x of r) if (x.estado === 'ERROR') x.detalle = 'Error en la descarga (el administrador ve el detalle)';
+  return c.json(r);
+});
 app.post('/api/robot', requiere('ADMIN'), async c => {
   try { return c.json(await correrRobot(c.env, c.get('u').email)); }
   catch (e) { return c.json({ error: String((e as Error).message || e) }, 500); }
@@ -209,6 +203,28 @@ const tablas = {
 
 // Configuración: supervisores y administradores; Usuarios y roles solo administradores
 const soloAdmin = (c: any) => c.req.param('t') === 'usuarios' && c.get('u').rol !== 'ADMIN';
+const GLOBALES = ['estados', 'turnos'];   // afectan a todo el país
+/** Zona a la que pertenece una fila de un maestro (null = no se puede saber / global). */
+async function zonaFila(env: Env, t: string, row: Record<string, unknown> | null): Promise<string | null> {
+  if (!row) return null;
+  if (t === 'grupos') return String(row.zona ?? '') || null;
+  if (t === 'despachos' || t === 'reglas') return (await env.DB.prepare('SELECT zona FROM grupos WHERE nombre=?').bind(String(row.grupo ?? '')).first<{ zona: string }>())?.zona ?? null;
+  if (t === 'tecnicos') return row.ciudad ? (row.ciudad === 'RM' ? 'RM' : 'NORTE') : null;
+  return null;
+}
+/** Un supervisor con zona fija solo edita filas de su zona y no toca la configuración global. */
+async function fueraDeZona(env: Env, u: Usuario, t: string, nueva: Record<string, unknown> | null): Promise<string | null> {
+  const z = zonaFija(u); if (!z) return null;
+  if (GLOBALES.includes(t)) return 'Esta configuración afecta a todas las zonas: solo la cambia un administrador o un supervisor sin zona fija.';
+  const pk = tablas[t].pk, tabla = tablas[t].tabla ?? t, id = nueva?.[pk];
+  const actual = id ? await env.DB.prepare(`SELECT * FROM ${tabla} WHERE ${pk}=?`).bind(id).first<Record<string, unknown>>() : null;
+  for (const r of [actual, nueva]) {
+    if (!r) continue;
+    const zr = await zonaFila(env, t, r);
+    if (zr && zr !== z) return `Solo puedes cambiar datos de la zona ${z}.`;
+  }
+  return null;
+}
 app.get('/api/m/:t', requiere('SUPERVISOR'), async c => {
   const t = tablas[c.req.param('t')]; if (!t) return c.notFound();
   if (soloAdmin(c)) return c.json({ error: 'Solo un administrador puede ver los usuarios' }, 403);
@@ -220,6 +236,8 @@ app.put('/api/m/:t', requiere('SUPERVISOR'), async c => {
   const row = await c.req.json<Record<string, unknown>>();
   if (!row[t.pk]) return c.json({ error: `Falta ${t.pk}` }, 400);
   const tabla = t.tabla ?? c.req.param('t');
+  const noZona = await fueraDeZona(c.env, c.get('u'), c.req.param('t'), row);
+  if (noZona) return c.json({ error: noZona }, 403);
   if (tabla === 'despachos' || tabla === 'reglas_zona') {
     const g = await c.env.DB.prepare('SELECT zona FROM grupos WHERE nombre=?').bind(row.grupo ?? '').first<{ zona: string }>();
     if (!g) return c.json({ error: `El grupo "${row.grupo ?? ''}" no existe. Créalo primero en Configuración › Grupos.` }, 400);
@@ -265,6 +283,7 @@ app.put('/api/m/:t', requiere('SUPERVISOR'), async c => {
 });
 // Renombrar un estado de coordinación: cambia también las órdenes y el historial que lo usan
 app.post('/api/estados/renombrar', requiere('SUPERVISOR'), async c => {
+  if (zonaFija(c.get('u'))) return c.json({ error: 'Renombrar un estado afecta a todas las zonas: solo lo hace un administrador o un supervisor sin zona fija.' }, 403);
   const { de, a } = await c.req.json<{ de: string; a: string }>();
   const nuevo = String(a || '').trim().toUpperCase().replace(/\s+/g, ' ');
   if (!de || !nuevo) return c.json({ error: 'Indica el nombre nuevo' }, 400);
@@ -282,6 +301,8 @@ app.post('/api/estados/renombrar', requiere('SUPERVISOR'), async c => {
 app.delete('/api/m/:t/:pk', requiere('SUPERVISOR'), async c => {
   const t = tablas[c.req.param('t')]; if (!t) return c.notFound();
   if (soloAdmin(c)) return c.json({ error: 'Solo un administrador puede borrar usuarios' }, 403);
+  const noZona = await fueraDeZona(c.env, c.get('u'), c.req.param('t'), { [t.pk]: c.req.param('pk') });
+  if (noZona) return c.json({ error: noZona }, 403);
   if (c.req.param('t') === 'grupos') {
     const uso = await c.env.DB.prepare('SELECT (SELECT COUNT(*) FROM despachos WHERE grupo=?1) AS d, (SELECT COUNT(*) FROM reglas_zona WHERE grupo=?1) AS r')
       .bind(c.req.param('pk')).first<{ d: number; r: number }>();
@@ -320,13 +341,16 @@ app.post('/api/despachos/fusionar', requiere('ADMIN'), async c => {
 app.post('/api/despachos/liberar', requiere('SUPERVISOR'), async c => {
   const { nombre } = await c.req.json<{ nombre: string }>();
   const hoy = ahoraChile().fecha, db = c.env.DB;
+  const dz = await db.prepare('SELECT zona FROM despachos WHERE nombre=?').bind(nombre).first<{ zona: string }>();
+  if (!dz) return c.json({ error: 'No existe ese despacho' }, 404);
+  const z = zonaFija(c.get('u')); if (z && dz.zona !== z) return c.json({ error: `Solo puedes cambiar despachos de la zona ${z}.` }, 403);
   const fechas = (await db.prepare('SELECT DISTINCT fecha_agenda f FROM ordenes WHERE despacho=? AND gestionada=0 AND retirada=0 AND fecha_agenda>=?').bind(nombre, hoy).all<{ f: string }>()).results.map(x => x.f);
   const r = await db.batch([
     db.prepare('UPDATE despachos SET activo=0 WHERE nombre=?').bind(nombre),
     db.prepare('UPDATE ordenes SET despacho=NULL WHERE despacho=? AND gestionada=0 AND retirada=0 AND fecha_agenda>=?').bind(nombre, hoy),
   ]);
   let asignadas = 0;
-  for (const f of fechas) asignadas += await distribuir(c.env, f, c.get('u').email);
+  for (const f of fechas) asignadas += await distribuir(c.env, f, c.get('u').email, dz.zona);
   await audit(c.env, c.get('u'), 'LIBERAR_DESPACHO', null, { nombre, liberadas: r[1].meta.changes, asignadas });
   return c.json({ liberadas: r[1].meta.changes, asignadas });
 });
@@ -394,6 +418,7 @@ app.post('/api/tecnicos/ubicar', requiere('SUPERVISOR'), async c => {
     const g = await ubicarTecnico(x.direccion, x.comuna || '', x.ciudad);
     if (g) await c.env.DB.prepare(`UPDATE tecnicos SET lat=?, lng=?, actualizado=datetime('now') WHERE nombre=?`).bind(g[0], g[1], x.nombre).run();
     else fallan.push(x.nombre);
+    await new Promise(r => setTimeout(r, 1100));   // política de uso de Nominatim: máximo 1 consulta por segundo
   }
   return c.json({ revisados: t.length, ubicados: t.length - fallan.length, sin_ubicar: fallan });
 });
@@ -474,7 +499,21 @@ async function zonaUsuario(env: Env, u: Usuario) {
 }
 // ---------- Adjuntos de confirmación (imagen WhatsApp / audio llamada) ----------
 const MAX_ADJ = { IMAGEN: 8 * 1024 * 1024, AUDIO: 25 * 1024 * 1024 };
-const EXT_AUDIO = /\.(mp3|m4a|aac|wav|ogg|oga|opus|amr|3gp|webm|mp4|wma)$/i, EXT_IMG = /\.(jpe?g|png|webp|gif|heic|heif)$/i;
+const MAX_ADJ_ORDEN = 6;
+// Tipos permitidos (lista cerrada): el tipo que se guarda y se sirve sale de aquí, nunca del navegador del usuario
+const MIME_IMG: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', heic: 'image/heic', heif: 'image/heif' };
+const MIME_AUDIO: Record<string, string> = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/opus',
+  amr: 'audio/amr', '3gp': 'audio/3gpp', webm: 'audio/webm', mp4: 'audio/mp4', wma: 'audio/x-ms-wma' };
+const SEGUROS = new Set([...Object.values(MIME_IMG), ...Object.values(MIME_AUDIO)]);
+function mimeSeguro(tipo: 'IMAGEN' | 'AUDIO', mime: string, nombre: string): string | null {
+  const tabla = tipo === 'IMAGEN' ? MIME_IMG : MIME_AUDIO, m = mime.toLowerCase().split(';')[0].trim();
+  if (Object.values(tabla).includes(m)) return m;
+  if (tipo === 'AUDIO' && (m === 'video/mp4' || m === 'video/3gpp')) return m === 'video/mp4' ? 'audio/mp4' : 'audio/3gpp';
+  const ext = (nombre.match(/\.([a-z0-9]+)$/i)?.[1] ?? '').toLowerCase();
+  // Solo se confía en la extensión si el navegador no informó tipo o informó uno genérico
+  if ((!m || m === 'application/octet-stream') && tabla[ext]) return tabla[ext];
+  return null;
+}
 async function puedeVerOrden(env: Env, u: Usuario, o: Record<string, unknown>) {
   if (u.rol === 'ADMIN') return true;
   if (u.rol === 'SUPERVISOR') return !u.zona || o.zona === u.zona;
@@ -491,14 +530,15 @@ app.post('/api/ordenes/:id/adjuntos', async c => {
   const f = form.get('archivo') as unknown as File | null, tipo = String(form.get('tipo') || '') as 'IMAGEN' | 'AUDIO';
   if (!f || typeof f === 'string' || !f.size) return c.json({ error: 'Falta el archivo' }, 400);
   if (tipo !== 'IMAGEN' && tipo !== 'AUDIO') return c.json({ error: 'Tipo de adjunto no válido' }, 400);
-  const mime = f.type || '', nombre = (f.name || 'archivo').substring(0, 120);
-  const okTipo = tipo === 'IMAGEN' ? (mime.startsWith('image/') || EXT_IMG.test(nombre)) : (mime.startsWith('audio/') || EXT_AUDIO.test(nombre) || mime === 'video/mp4' || mime === 'video/3gpp');
-  if (!okTipo) return c.json({ error: tipo === 'IMAGEN' ? 'El archivo debe ser una imagen' : 'El archivo debe ser un audio' }, 400);
+  const nombre = (f.name || 'archivo').substring(0, 120), mime = mimeSeguro(tipo, f.type || '', nombre);
+  if (!mime) return c.json({ error: tipo === 'IMAGEN' ? 'El archivo debe ser una imagen (JPG, PNG, WEBP, GIF o HEIC)' : 'El archivo debe ser un audio (MP3, M4A, OGG, OPUS, WAV, AMR…)' }, 400);
   if (f.size > MAX_ADJ[tipo]) return c.json({ error: `El archivo supera ${MAX_ADJ[tipo] / 1048576} MB` }, 400);
+  const n = await c.env.DB.prepare('SELECT COUNT(*) n FROM adjuntos WHERE id_ofsc=?').bind(id).first<{ n: number }>();
+  if ((n?.n ?? 0) >= MAX_ADJ_ORDEN) return c.json({ error: `La orden ya tiene ${MAX_ADJ_ORDEN} respaldos; no se pueden agregar más.` }, 400);
   const datos = new Uint8Array(await f.arrayBuffer());
   const almacen = c.env.ADJUNTOS ? 'R2' : 'D1', clave = almacen === 'R2' ? `adjuntos/${id}/${Date.now()}-${nombre.replace(/[^\w.-]+/g, '_')}` : null;
   const a = await c.env.DB.prepare(`INSERT INTO adjuntos (id_ofsc,tipo,nombre,mime,bytes,almacen,clave,usuario) VALUES (?,?,?,?,?,?,?,?) RETURNING id`)
-    .bind(id, tipo, nombre, mime || (tipo === 'IMAGEN' ? 'image/jpeg' : 'audio/mpeg'), f.size, almacen, clave, u.email).first<{ id: number }>();
+    .bind(id, tipo, nombre, mime, f.size, almacen, clave, u.email).first<{ id: number }>();
   if (almacen === 'R2') await c.env.ADJUNTOS!.put(clave!, datos, { httpMetadata: { contentType: mime } });
   else {
     const PARTE = 900 * 1024, lote: D1PreparedStatement[] = [];
@@ -520,7 +560,10 @@ app.get('/api/adjuntos/:aid', async c => {
   if (!a) return c.json({ error: 'No encontrado' }, 404);
   const o = await c.env.DB.prepare('SELECT * FROM ordenes WHERE id_ofsc=?').bind(a.id_ofsc).first<Record<string, unknown>>();
   if (!o || !(await puedeVerOrden(c.env, u, o))) return c.json({ error: 'No encontrado' }, 404);
-  const h = { 'content-type': a.mime || 'application/octet-stream', 'content-disposition': `inline; filename="${String(a.nombre).replace(/"/g, '')}"`, 'cache-control': 'private, max-age=3600' };
+  // Adjuntos antiguos con un tipo fuera de la lista se descargan como archivo, nunca se abren como página
+  const seguro = SEGUROS.has(String(a.mime || ''));
+  const h = { 'content-type': seguro ? a.mime : 'application/octet-stream', 'content-disposition': `${seguro ? 'inline' : 'attachment'}; filename="${String(a.nombre).replace(/[^\w.\- ]+/g, '_')}"`,
+    'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox" };
   if (a.almacen === 'R2') { const obj = await c.env.ADJUNTOS?.get(a.clave); return obj ? new Response(obj.body, { headers: h }) : c.json({ error: 'Archivo no disponible' }, 404); }
   const partes = (await c.env.DB.prepare('SELECT datos FROM adjuntos_partes WHERE adjunto_id=? ORDER BY n').bind(a.id).all<{ datos: string }>()).results;
   const trozos = partes.map(p => Uint8Array.from(atob(p.datos), ch => ch.charCodeAt(0)));
@@ -566,7 +609,11 @@ async function ordenesCiudad(env: Env, fecha: string, ciudad: string) {
 
 app.get('/api/mapa', async c => {
   const u = c.get('u'), fecha = c.req.query('fecha') || manana(), ciudad = c.req.query('ciudad') || 'RM';
-  const ords = await ordenesCiudad(c.env, fecha, ciudad);
+  const z = await zonaUsuario(c.env, u);
+  if (z && (ciudad === 'RM' ? 'RM' : 'NORTE') !== z) return c.json({ error: `Solo puedes ver el mapa de la zona ${z}` }, 403);
+  let ords = await ordenesCiudad(c.env, fecha, ciudad);
+  // El despachador ve sus órdenes y las aún sin asignar de su zona (no las de otros despachos)
+  if (u.rol === 'DESPACHADOR') ords = ords.filter(o => !o.despacho || o.despacho === u.despacho);
   const tec = NIVEL[u.rol] >= 2 ? (await tecnicosCiudad(c.env, ciudad, fecha)).tecnicos : [];
   return c.json({ ciudades: CIUDADES, ciudad, ordenes: ords, tecnicos: tec });
 });
@@ -576,8 +623,9 @@ app.post('/api/distancias', async c => {
   const { ids } = await c.req.json<{ ids: string[] }>();
   const lista = [...new Set((ids || []).map(x => String(x).trim()).filter(Boolean))].slice(0, 25);
   if (lista.length < 2) return c.json({ error: 'Ingresa al menos 2 ID OFSC' }, 400);
-  const r = await c.env.DB.prepare(`SELECT id_ofsc,direccion,comuna,lat,lng FROM ordenes WHERE id_ofsc IN (${lista.map(() => '?').join(',')})`).bind(...lista).all<Record<string, any>>();
-  const por = new Map(r.results.map(o => [o.id_ofsc, o]));
+  const r = await c.env.DB.prepare(`SELECT id_ofsc,direccion,comuna,lat,lng,zona,despacho,fecha_agenda FROM ordenes WHERE id_ofsc IN (${lista.map(() => '?').join(',')})`).bind(...lista).all<Record<string, any>>();
+  const z = await zonaUsuario(c.env, c.get('u'));
+  const por = new Map(r.results.filter(o => !z || o.zona === z).map(o => [o.id_ofsc, { id_ofsc: o.id_ofsc, direccion: o.direccion, comuna: o.comuna, lat: o.lat, lng: o.lng }]));
   const faltan = lista.filter(id => !por.get(id)?.lat);
   if (faltan.length) return c.json({ error: `Sin ubicación en WFM: ${faltan.join(', ')}` }, 400);
   const pts = lista.map(id => [por.get(id)!.lat, por.get(id)!.lng] as [number, number]);
@@ -588,6 +636,7 @@ app.post('/api/distancias', async c => {
 // Propuesta de rutas por técnico para una ciudad y fecha
 app.get('/api/rutas', requiere('SUPERVISOR'), async c => {
   const fecha = c.req.query('fecha') || manana(), ciudad = c.req.query('ciudad') || 'RM';
+  const zf = zonaFija(c.get('u')); if (zf && (ciudad === 'RM' ? 'RM' : 'NORTE') !== zf) return c.json({ error: `Solo puedes ver rutas de la zona ${zf}` }, 403);
   const minimo = Math.max(1, Number(c.req.query('minimo') || 4));
   const fuera = new Set((await estadosDB(c.env)).todos.filter(e => e.fuera_ruta).map(e => e.nombre));
   const todas = (await ordenesCiudad(c.env, fecha, ciudad)).filter(o => o.en_wfm && !o.retirada && !fuera.has(o.estado_coord));
@@ -656,6 +705,7 @@ async function resumen(env: Env, desde: string, hasta: string, zona: string) {
 app.get('/api/dashboard', requiere('SUPERVISOR'), async c => {
   const u = c.get('u');
   const desde = c.req.query('desde') || manana(), hasta = c.req.query('hasta') || desde;
+  if (!rangoValido(desde, hasta)) return c.json({ error: `Rango de fechas no válido (máximo ${MAX_DIAS_RANGO} días)` }, 400);
   return c.json(await resumen(c.env, desde, hasta, u.zona || c.req.query('zona') || ''));
 });
 
@@ -700,6 +750,8 @@ app.post('/api/robot/cierre', requiere('ADMIN'), async c => {
   } catch (e) { return c.json({ error: String((e as Error).message || e) }, 500); }
 });
 
+// Ejecutar a mano el borrado por retención (además corre solo cada día a las 03:00)
+app.post('/api/retencion', requiere('ADMIN'), async c => c.json(await purgarDatosPersonales(c.env)));
 app.get('/api/auditoria', requiere('ADMIN'), async c =>
   c.json((await c.env.DB.prepare('SELECT * FROM auditoria ORDER BY id DESC LIMIT 200').all()).results));
 
@@ -769,6 +821,8 @@ export default {
   fetch: app.fetch,
   // Cron cada hora en UTC; aquí se filtra a 08, 10, 12, 14, 16 y 18 h de Chile (cubre horario de verano e invierno).
   async scheduled(_ev: ScheduledController, env: Env, ctx: ExecutionContext) {
+    // 03:00 hora Chile: borrado de datos personales con más de 120 días (retención)
+    if (tocaDescarga(new Date(), [3])) { ctx.waitUntil(purgarDatosPersonales(env).catch(e => registrarError(env, 'RETENCION', String((e as Error).stack || e)))); return; }
     if (!tocaDescarga()) return;
     ctx.waitUntil(robotProgramado(env));
   },

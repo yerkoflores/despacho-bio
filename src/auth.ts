@@ -24,7 +24,10 @@ async function verificarAccess(token: string, env: Env): Promise<string | null> 
   if (!ok) return null;
   const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
   if (!aud.includes(env.ACCESS_AUD)) return null;
-  if (payload.exp && payload.exp * 1000 < Date.now()) return null;
+  const ahora = Date.now() / 1000;
+  if (!payload.exp || payload.exp < ahora) return null;
+  if (payload.nbf && payload.nbf > ahora + 60) return null;
+  if (payload.iss && payload.iss !== `https://${env.ACCESS_TEAM_DOMAIN}`) return null;
   return String(payload.email || '').toLowerCase() || null;
 }
 
@@ -33,8 +36,8 @@ export async function usuarioDe(req: Request, env: Env): Promise<Usuario | null>
   if (env.ACCESS_AUD && env.ACCESS_TEAM_DOMAIN) {
     const t = req.headers.get('Cf-Access-Jwt-Assertion');
     if (t) email = await verificarAccess(t, env).catch(() => null);
-  } else if (env.DEV_EMAIL) {
-    // Solo desarrollo local (wrangler dev): sin Access configurado.
+  } else if (env.DEV_EMAIL && ['localhost', '127.0.0.1'].includes(new URL(req.url).hostname)) {
+    // Solo desarrollo local (wrangler dev): sin Access configurado. Nunca funciona en el dominio publicado.
     email = req.headers.get('X-Dev-Email') || env.DEV_EMAIL;
   }
   if (!email) return null;
