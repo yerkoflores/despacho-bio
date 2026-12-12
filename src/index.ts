@@ -8,6 +8,7 @@ import { CIUDADES, ciudadDe, km, proponerRutas, type OrdenRuta, type Tecnico } f
 import { geocodificar, matrizViaje, recorrido } from './geo';
 import { norm } from './logic';
 import { correoListo, enviarCorreo, htmlInvitacion } from './mail';
+import { purgarDatosPersonales } from './retencion';
 
 type Ctx = { Bindings: Env; Variables: { u: Usuario } };
 const app = new Hono<Ctx>();
@@ -749,6 +750,8 @@ app.post('/api/robot/cierre', requiere('ADMIN'), async c => {
   } catch (e) { return c.json({ error: String((e as Error).message || e) }, 500); }
 });
 
+// Ejecutar a mano el borrado por retención (además corre solo cada día a las 03:00)
+app.post('/api/retencion', requiere('ADMIN'), async c => c.json(await purgarDatosPersonales(c.env)));
 app.get('/api/auditoria', requiere('ADMIN'), async c =>
   c.json((await c.env.DB.prepare('SELECT * FROM auditoria ORDER BY id DESC LIMIT 200').all()).results));
 
@@ -818,6 +821,8 @@ export default {
   fetch: app.fetch,
   // Cron cada hora en UTC; aquí se filtra a 08, 10, 12, 14, 16 y 18 h de Chile (cubre horario de verano e invierno).
   async scheduled(_ev: ScheduledController, env: Env, ctx: ExecutionContext) {
+    // 03:00 hora Chile: borrado de datos personales con más de 120 días (retención)
+    if (tocaDescarga(new Date(), [3])) { ctx.waitUntil(purgarDatosPersonales(env).catch(e => registrarError(env, 'RETENCION', String((e as Error).stack || e)))); return; }
     if (!tocaDescarga()) return;
     ctx.waitUntil(robotProgramado(env));
   },
